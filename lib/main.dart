@@ -3030,9 +3030,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  '$startStr
-até
-$endStr',
+                  '$startStr até $endStr',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: Colors.black,
@@ -4226,11 +4224,11 @@ $endStr',
                     fontWeight: FontWeight.bold, color: Color(0xFFF3D97E)),
               ),
               subtitle: Text(
-                '$roleStr ($atendimentos atend.)
+                '$roleStr ($atendimentos atend.)\n'
                 'Bruto: R\$ ${gerado.toStringAsFixed(2)} • '
                 'Barbeiro: R\$ ${comissao.toStringAsFixed(2)} • '
                 'Barbearia: R\$ ${barbearia.toStringAsFixed(2)}',
-                style: const TextStyle(fontSize: 12),
+                 style: const TextStyle(fontSize: 12),
               ),
               isThreeLine: true,
               trailing: Row(
