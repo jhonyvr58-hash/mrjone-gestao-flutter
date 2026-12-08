@@ -89,6 +89,7 @@ final Map<String, JsonMap> kDefaultExpediente = {
     't2Fim': '18:00',
   },
 };
+
 final List<JsonMap> kDefaultServices = [
   {
     'id': 'def_srv_1',
@@ -152,7 +153,7 @@ final List<JsonMap> kDefaultServices = [
   },
   {
     'id': 'def_srv_7',
-    'name': 'Pigmentação',
+          'name': 'Pigmentação',
     'category': 'Barba & Acabamentos',
     'price': 15.0,
     'duration': 15,
@@ -221,8 +222,22 @@ final List<JsonMap> kDefaultBarbers = [
     'active': true,
   },
 ];
+
 final FlutterLocalNotificationsPlugin kNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
+
+double _parseMoneyValueShared(dynamic raw) {
+  if (raw == null) return 0.0;
+  if (raw is num) return raw.toDouble();
+  final clean = raw
+      .toString()
+      .replaceAll('R\$', '')
+      .replaceAll('r\$', '')
+      .replaceAll(' ', '')
+      .replaceAll(',', '.')
+      .replaceAll(RegExp(r'[^0-9\.\-]'), '');
+  return double.tryParse(clean) ?? 0.0;
+}
 
 String _normalizePhoneShared(String raw) {
   final digits = raw.replaceAll(RegExp(r'\D'), '');
@@ -293,7 +308,7 @@ String _extractBookingDateRaw(Map b) {
     if (dt != null) {
       return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
     }
-  }
+        }
   return '';
 }
 
@@ -319,6 +334,7 @@ String _extractBookingTimeRaw(Map b) {
   }
   return '';
 }
+
 String _extractBookingClientName(Map b) {
   for (final k in [
     'clientName',
@@ -442,11 +458,12 @@ String _formatDateBRShared(DateTime dt) {
   final mm = dt.month.toString().padLeft(2, '0');
   return '$dd/$mm/${dt.year}';
 }
+
 bool _looksLikeBookingLeaf(Map m) {
   final hasTime = _extractBookingTimeRaw(m).isNotEmpty;
   final hasClientOrDate = m.containsKey('clientName') ||
       m.containsKey('name') ||
-      m.containsKey('cliente') ||
+            m.containsKey('cliente') ||
       m.containsKey('nome') ||
       m.containsKey('date') ||
       m.containsKey('dateLabel') ||
@@ -510,18 +527,23 @@ void _collectBookingLeavesRecursive(
   }
 }
 
+int _sharedTimeToMin(String raw) {
+  final norm = _normalizeTimeShared(raw);
+  final parts = norm.split(':');
+  if (parts.length < 2) return -1;
+  final h = int.tryParse(parts[0]) ?? -1;
+  final m = int.tryParse(parts[1]) ?? -1;
+  if (h < 0 || m < 0) return -1;
+  return h * 60 + m;
+}
+
 String _bookingDedupeKey(Map b, String firebaseKey) {
-  final client = _normalizeNameShared(_extractBookingClientName(b));
-  final phone = _normalizePhoneShared(_extractBookingClientPhone(b));
   final date = _normalizeDateShared(_extractBookingDateRaw(b));
   final time = _normalizeTimeShared(_extractBookingTimeRaw(b));
   final barber = _canonicalBarberKeyShared(_extractBookingBarberRaw(b));
 
-  if (date.isNotEmpty &&
-      time.isNotEmpty &&
-      (client.isNotEmpty || phone.isNotEmpty)) {
-    final identityPart = phone.isNotEmpty ? phone : client;
-    return 'slot:$date\vert{}$time|$barber\vert{}$identityPart';
+  if (date.isNotEmpty && time.isNotEmpty) {
+    return 'slot:$date|$time|$barber';
   }
 
   final explicitId = (b['bookingId'] ?? b['clientBookingId'] ?? b['uid'] ?? '')
@@ -536,11 +558,17 @@ String _bookingDedupeKey(Map b, String firebaseKey) {
 
 int _bookingStatusPriority(Map b) {
   final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
-  if (st == 'concluído' || st == 'concluido') return 4;
-  if (st == 'confirmado') return 3;
-  if (st == 'não concluído' || st == 'nao concluido') return 2;
-  if (st == 'cancelado' || st == 'cancelada') return 1;
-  return 0;
+  int score = 0;
+  if (st == 'concluído' || st == 'concluido') score += 40;
+  if (st == 'confirmado') score += 30;
+  if (st == 'não concluído' || st == 'nao concluido') score += 20;
+  if (st == 'cancelado' || st == 'cancelada') score += 10;
+
+  final val = _parseMoneyValueShared(b['price'] ?? b['total'] ?? 0);
+  if (val > 0) score += 5;
+  if (b['items'] is List && (b['items'] as List).isNotEmpty) score += 5;
+  if (_extractBookingClientPhone(b).isNotEmpty) score += 3;
+  return score;
 }
 
 List<JsonMap> _deduplicateBookingsList(List<JsonMap> rawItems) {
@@ -573,25 +601,89 @@ List<JsonMap> _deduplicateBookingsList(List<JsonMap> rawItems) {
       }.where((e) => e.isNotEmpty).toList();
 
       if (currentIsBetter) {
+        if (_extractBookingClientPhone(item).isEmpty &&
+            _extractBookingClientPhone(existing).isNotEmpty) {
+          item['clientPhone'] = _extractBookingClientPhone(existing);
+          item['phone'] = _extractBookingClientPhone(existing);
+        }
         item['_mergedFirebaseKeys'] = mergedKeys;
         byDedupe[dKey] = item;
       } else {
+        if (_extractBookingClientPhone(existing).isEmpty &&
+            _extractBookingClientPhone(item).isNotEmpty) {
+          existing['clientPhone'] = _extractBookingClientPhone(item);
+          existing['phone'] = _extractBookingClientPhone(item);
+        }
         existing['_mergedFirebaseKeys'] = mergedKeys;
       }
     }
   }
-
-  final result = byDedupe.values.toList();
-  result.sort((a, b) {
+    
+  final sorted = byDedupe.values.toList();
+  sorted.sort((a, b) {
     final da = _normalizeDateShared(_extractBookingDateRaw(a));
     final db = _normalizeDateShared(_extractBookingDateRaw(b));
     if (da != db) return db.compareTo(da);
-    final ta = _normalizeTimeShared(_extractBookingTimeRaw(a));
-    final tb = _normalizeTimeShared(_extractBookingTimeRaw(b));
-    return ta.compareTo(tb);
+    final ta = _sharedTimeToMin(_extractBookingTimeRaw(a));
+    final tb = _sharedTimeToMin(_extractBookingTimeRaw(b));
+    if (ta != tb) return ta.compareTo(tb);
+    return _bookingStatusPriority(b).compareTo(_bookingStatusPriority(a));
   });
-  return result;
+
+  final List<JsonMap> nonOverlapping = [];
+  for (final candidate in sorted) {
+    final st =
+        (candidate['status'] ?? 'confirmado').toString().trim().toLowerCase();
+    if (st == 'cancelado' || st == 'cancelada') {
+      nonOverlapping.add(candidate);
+      continue;
+    }
+
+    final cDate = _normalizeDateShared(_extractBookingDateRaw(candidate));
+    final cBarber =
+        _canonicalBarberKeyShared(_extractBookingBarberRaw(candidate));
+    final cStart = _sharedTimeToMin(_extractBookingTimeRaw(candidate));
+    final cDur = int.tryParse('${candidate['duration'] ?? 40}') ?? 40;
+    final cEnd = cStart + (cDur > 0 ? cDur : 40);
+
+    if (cDate.isEmpty || cStart < 0) {
+      nonOverlapping.add(candidate);
+      continue;
+    }
+
+    final conflictIdx = nonOverlapping.indexWhere((kept) {
+      final kSt =
+          (kept['status'] ?? 'confirmado').toString().trim().toLowerCase();
+      if (kSt == 'cancelado' || kSt == 'cancelada') return false;
+      final kDate = _normalizeDateShared(_extractBookingDateRaw(kept));
+      final kBarber =
+          _canonicalBarberKeyShared(_extractBookingBarberRaw(kept));
+      if (kDate != cDate || kBarber != cBarber) return false;
+      final kStart = _sharedTimeToMin(_extractBookingTimeRaw(kept));
+      final kDur = int.tryParse('${kept['duration'] ?? 40}') ?? 40;
+      final kEnd = kStart + (kDur > 0 ? kDur : 40);
+      return cStart < kEnd && cEnd > kStart;
+    });
+
+    if (conflictIdx == -1) {
+      nonOverlapping.add(candidate);
+    } else {
+      final kept = nonOverlapping[conflictIdx];
+      final keptKeys = (kept['_mergedFirebaseKeys'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [];
+      final candKeys = (candidate['_mergedFirebaseKeys'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [];
+      kept['_mergedFirebaseKeys'] = {...keptKeys, ...candKeys}.toList();
+    }
+  }
+
+  return nonOverlapping;
 }
+
 Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
   final List<JsonMap> rawCollected = [];
   final ts = DateTime.now().millisecondsSinceEpoch;
@@ -634,7 +726,7 @@ Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
       final barberRaw = _extractBookingBarberRaw(item);
 
       final mirrorId =
-          'site_${normDate.replaceAll('/', '')}_${normTime.replaceAll(':', '')}_${_canonicalBarberKeyShared(barberRaw)}_${normPhone.isNotEmpty ? normPhone : _normalizeNameShared(clientName).replaceAll(' ', '_')}';
+          'site_${normDate.replaceAll('/', '')}_${normTime.replaceAll(':', '')}_${_canonicalBarberKeyShared(barberRaw)}';
 
       final mirrorPayload = {
         ...item,
@@ -681,7 +773,7 @@ Future<void> _initNotifications() async {
     'mrjone_bg_monitor',
     'Monitoramento Mr Jone',
     description: 'Mantém a monitorização ativa mesmo com o app fechado',
-    importance: Importance.low,
+          importance: Importance.low,
     playSound: false,
     enableVibration: false,
   );
@@ -724,6 +816,7 @@ Future<void> _showBookingNotification(
 
   await kNotificationsPlugin.show(id, title, body, details);
 }
+
 Future<void> _upsertClientRemote({
   required String name,
   required String phone,
@@ -835,7 +928,7 @@ Future<void> _syncPlanRulesToSiteRemote() async {
 
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final JsonMap siteIndexByPhone = {};
+          final JsonMap siteIndexByPhone = {};
     final JsonMap siteIndexByName = {};
 
     for (final entry in decoded.entries) {
@@ -890,9 +983,11 @@ Future<void> _syncPlanRulesToSiteRemote() async {
     );
   } catch (_) {}
 }
+
 Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
   try {
     final Map<String, List<JsonMap>> byDate = {};
+    final Map<String, Map<String, List<JsonMap>>> byBarberAndDate = {};
     final Map<String, JsonMap> activeSiteBookings = {};
 
     for (final b in bookings) {
@@ -947,6 +1042,10 @@ Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
       };
 
       byDate.putIfAbsent(dateKey, () => []).add(slotObj);
+      byBarberAndDate
+          .putIfAbsent(barberCanonical, () => {})
+          .putIfAbsent(dateKey, () => [])
+          .add(slotObj);
 
       if (fKey.isNotEmpty) {
         activeSiteBookings[fKey] = {
@@ -971,7 +1070,9 @@ Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'byDate': byDate,
+          'byBarberAndDate': byBarberAndDate,
           'slotMode': 'service_duration',
+          'preventDoubleBooking': true,
           'updatedAt': DateTime.now().toIso8601String(),
         }),
       ),
@@ -982,7 +1083,7 @@ Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
       ),
     ]);
   } catch (_) {}
-}
+    }
 
 bool _bgChecking = false;
 
@@ -1058,6 +1159,7 @@ Future<void> _checkPlanExpiryRemindersBg(SharedPreferences prefs) async {
     await prefs.setStringList(kPrefSentExpiryReminders, sentSet.toList());
   } catch (_) {}
 }
+
 @pragma('vm:entry-point')
 void _onStartBackground(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
@@ -1136,7 +1238,7 @@ void _onStartBackground(ServiceInstance service) async {
 Future<void> _initBackgroundService() async {
   final service = FlutterBackgroundService();
   await service.configure(
-    androidConfiguration: AndroidConfiguration(
+          androidConfiguration: AndroidConfiguration(
       onStart: _onStartBackground,
       autoStart: true,
       isForegroundMode: true,
@@ -1181,6 +1283,7 @@ class MrJoneGestaoApp extends StatelessWidget {
     );
   }
 }
+
 class GestaoHomePage extends StatefulWidget {
   const GestaoHomePage({super.key});
 
@@ -1193,6 +1296,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   bool _loading = false;
   bool _fetchingBookings = false;
   bool _publishingConfig = false;
+  bool _savingBarber = false;
   int _tabIndex = 0;
   int _selectedBarberTabIdx = 0;
 
@@ -1206,7 +1310,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   String _statusMsg = 'A aguardar ligação ao Firebase';
   String _adminPass = kDefaultAdminPass;
 
-  // Filtro opcional por serviço (0 = mostra toda a janela livre e todos os serviços que cabem)
   int _gridServiceDurationMinutes = 0;
   String _gridSelectedServiceId = 'all';
 
@@ -1290,7 +1393,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+          _pollTimer?.cancel();
     _passController.dispose();
     _newPassController.dispose();
     for (final c in _expControllers.values) {
@@ -1298,14 +1401,17 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     }
     super.dispose();
   }
-     void _startActiveSession() {
+
+  void _startActiveSession() {
     _syncAll();
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
-      const Duration(seconds: 5),
+      const Duration(seconds: 6),
       (_) async {
         await _fetchBookings(silent: true);
-        await _fetchBarbers();
+        if (!_savingBarber) {
+          await _fetchBarbers();
+        }
         await _fetchCatalog();
         await _fetchClientsAndPlanMembers();
         await _fetchRemoteSettings(silent: true);
@@ -1442,7 +1548,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
             'plans': activePlans,
             'barbers': activeBarbers,
             'enforcePlanRules': true,
-            'blockOccupiedSlots': true,
+                          'blockOccupiedSlots': true,
+            'preventDoubleBooking': true,
             'releaseDeletedSlotsImmediately': true,
             'updatedAt': DateTime.now().toIso8601String(),
           }),
@@ -1456,12 +1563,12 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         final now = DateTime.now();
         setState(() {
           _statusMsg =
-              'Sincronizado (Por Serviço) • ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+              'Sincronizado • ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
         });
         if (showFeedback) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Salvo! Grade sincronizada pela duração dos serviços.'),
+              content: Text('Salvo! Grade e equipe sincronizadas com o Site.'),
             ),
           );
         }
@@ -1478,7 +1585,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _publishingConfig = false;
     }
   }
-      Future<void> _saveExpedienteAndSync() async {
+
+  Future<void> _saveExpedienteAndSync() async {
     _syncExpedienteFromControllers();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(kPrefExpediente, jsonEncode(_expediente));
@@ -1595,13 +1703,14 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     await _upsertClientRemote(
       name: name,
       phone: phone,
-      bookingDate: bookingDate,
+              bookingDate: bookingDate,
       bookingTime: bookingTime,
       incrementCount: incrementCount,
     );
     await _fetchClientsAndPlanMembers();
   }
-      Future<void> _deleteBookingAndFreeSiteSlot(Map b) async {
+
+  Future<void> _deleteBookingAndFreeSiteSlot(Map b) async {
     final keys = _allKeysForBooking(b);
     for (final String k in keys) {
       if (k.isNotEmpty) {
@@ -1716,10 +1825,11 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     setState(() {
       _loading = false;
       _statusMsg =
-          'Sincronizado • ${_bookings.length} marcação(ões) • ${_clients.length} cliente(s)';
+          'Sincronizado • ${_bookings.length} marcação(ões) • ${_barbers.length} barbeiro(s)';
     });
   }
-      Future<void> _fetchBookings({bool silent = false}) async {
+
+  Future<void> _fetchBookings({bool silent = false}) async {
     if (_fetchingBookings) return;
     _fetchingBookings = true;
 
@@ -1748,6 +1858,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           for (final extraKey in mergedKeys.skip(1)) {
             unawaited(http.delete(
                 Uri.parse('$kFirebaseDbUrl/bookings/$extraKey.json')));
+                         unawaited(http.delete(
+                Uri.parse('$kFirebaseDbUrl/site_bookings/$extraKey.json')));
           }
           item['_mergedFirebaseKeys'] = [mergedKeys.first];
         }
@@ -1770,29 +1882,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       }
 
       await _publishOccupiedSlotsFromBookings(loaded);
-
-      for (final item in loaded) {
-        final cName = _extractBookingClientName(item);
-        final cPhone = _extractBookingClientPhone(item);
-        if (cName.isNotEmpty || cPhone.isNotEmpty) {
-          final alreadySaved = _clients.any((c) {
-            final p1 = _normalizePhone((c['phone'] ?? '').toString());
-            final p2 = _normalizePhone(cPhone);
-            final n1 = _normalizeNameShared((c['name'] ?? '').toString());
-            final n2 = _normalizeNameShared(cName);
-            return (p2.isNotEmpty && p1 == p2) || (n2.isNotEmpty && n1 == n2);
-          });
-          if (!alreadySaved) {
-            unawaited(_upsertClientFromBooking(
-              name: cName,
-              phone: cPhone,
-              bookingDate: _extractBookingDateRaw(item),
-              bookingTime: _extractBookingTimeRaw(item),
-              incrementCount: false,
-            ));
-          }
-        }
-      }
 
       await prefs.setStringList(
         kPrefKnownBookingKeys,
@@ -1840,8 +1929,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         setState(() => _loading = false);
       }
     }
-      }
-      Future<void> _fetchCatalog() async {
+  }
+
+  Future<void> _fetchCatalog() async {
     if (_publishingConfig) return;
     try {
       final srvRes = await http.get(Uri.parse('$kFirebaseDbUrl/services.json'));
@@ -1889,13 +1979,13 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   }
 
   Future<void> _fetchBarbers() async {
-    if (_publishingConfig) return;
+    if (_publishingConfig || _savingBarber) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final bool alreadySeeded = prefs.getBool(kPrefBarbersSeeded) ?? false;
 
       final res = await http.get(Uri.parse('$kFirebaseDbUrl/barbers.json'));
-      final List<JsonMap> list = [];
+      final Map<String, JsonMap> byCanonical = {};
       bool remoteHasData = false;
 
       if (res.statusCode == 200 && res.body != 'null') {
@@ -1905,43 +1995,45 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           d.forEach((k, v) {
             if (v is Map) {
               final item = JsonMap.from(v);
-              item['id'] = k.toString();
+              item['id'] = (item['id'] ?? k).toString();
               if (item['active'] == false) return;
-              final parsedComm =
-                  double.tryParse('${item['commission'] ?? 50.0}') ?? 50.0;
-              item['commission'] = parsedComm.clamp(0.0, 100.0);
-              list.add(item);
+              final name = (item['name'] ?? '').toString().trim();
+              if (name.isEmpty) return;
+              final parsedComm = _parseMoneyValueShared(item['commission'] ?? 50.0);
+              item['commission'] =
+                  (parsedComm <= 0 ? 50.0 : parsedComm).clamp(0.0, 100.0);
+              byCanonical[_canonicalBarberKeyShared(name)] = item;
             }
           });
-        } else if (d is List && d.isNotEmpty) {
-          remoteHasData = true;
-          for (var i = 0; i < d.length; i++) {
-            if (d[i] is Map) {
-              final item = JsonMap.from(d[i] as Map);
-              item['id'] = i.toString();
-              if (item['active'] == false) continue;
-              final parsedComm =
-                  double.tryParse('${item['commission'] ?? 50.0}') ?? 50.0;
-              item['commission'] = parsedComm.clamp(0.0, 100.0);
-              list.add(item);
-            }
-          }
         }
       }
+
+      final List<JsonMap> list = byCanonical.values.toList();
 
       if (!remoteHasData && !alreadySeeded) {
         list.addAll(kDefaultBarbers.map((e) => JsonMap.from(e)));
         await prefs.setBool(kPrefBarbersSeeded, true);
-      } else if (remoteHasData && !alreadySeeded) {
+                } else if (remoteHasData && !alreadySeeded) {
         await prefs.setBool(kPrefBarbersSeeded, true);
       }
+
+      if (list.isEmpty) {
+        list.add(JsonMap.from(kDefaultBarbers.first));
+      }
+
+      final currentActiveName = (_barbers.isNotEmpty &&
+              _selectedBarberTabIdx >= 0 &&
+              _selectedBarberTabIdx < _barbers.length)
+          ? (_barbers[_selectedBarberTabIdx]['name'] ?? '').toString()
+          : '';
 
       if (!mounted) return;
       setState(() {
         _barbers = list;
-        if (_selectedBarberTabIdx >= _barbers.length) {
-          _selectedBarberTabIdx = 0;
-        }
+        final preservedIdx = _barbers.indexWhere((b) =>
+            _canonicalBarberKeyShared((b['name'] ?? '').toString()) ==
+            _canonicalBarberKeyShared(currentActiveName));
+        _selectedBarberTabIdx = preservedIdx >= 0 ? preservedIdx : 0;
       });
     } catch (_) {}
   }
@@ -1954,69 +2046,83 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   }) async {
     final cleanName = name.trim();
     if (cleanName.isEmpty) return;
-    final cleanRole = role.trim().isEmpty ? 'Barbeiro' : role.trim();
-    final cleanComm = commission.clamp(0.0, 100.0);
+    _savingBarber = true;
+    try {
+      final cleanRole = role.trim().isEmpty ? 'Barbeiro' : role.trim();
+      final cleanComm = commission.clamp(0.0, 100.0);
 
-    final id = (existing?['id'] ??
-            'brb_${_normalizeNameShared(cleanName).replaceAll(' ', '_')}_${DateTime.now().millisecondsSinceEpoch}')
-        .toString();
+      final id = (existing?['id'] ??
+              'brb_${_normalizeNameShared(cleanName).replaceAll(' ', '_')}_${DateTime.now().millisecondsSinceEpoch}')
+          .toString();
 
-    final payload = {
-      'id': id,
-      'name': cleanName,
-      'role': cleanRole,
-      'commission': cleanComm,
-      'active': true,
-      'updatedAt': DateTime.now().toIso8601String(),
-    };
+      final payload = {
+        'id': id,
+        'name': cleanName,
+        'role': cleanRole,
+        'commission': cleanComm,
+        'active': true,
+        'updatedAt': DateTime.now().toIso8601String(),
+      };
 
-    await http.put(
-      Uri.parse('$kFirebaseDbUrl/barbers/$id.json'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(payload),
-    );
+      await http.put(
+        Uri.parse('$kFirebaseDbUrl/barbers/$id.json'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
 
-    if (!mounted) return;
-    setState(() {
-      final idx = _barbers.indexWhere((e) =>
-          (e['id'] ?? '').toString() == id ||
-          _normalizeNameShared((e['name'] ?? '').toString()) ==
-              _normalizeNameShared(cleanName));
-      if (idx >= 0) {
-        _barbers[idx] = payload;
-      } else {
-        _barbers.add(payload);
-      }
-    });
+      if (!mounted) return;
+      setState(() {
+        final idx = _barbers.indexWhere((e) =>
+            (e['id'] ?? '').toString() == id ||
+            _canonicalBarberKeyShared((e['name'] ?? '').toString()) ==
+                _canonicalBarberKeyShared(cleanName));
+        if (idx >= 0) {
+          _barbers[idx] = payload;
+        } else {
+          _barbers.add(payload);
+        }
+      });
 
-    await _publishAllConfigToSite(showFeedback: true);
+      await _publishAllConfigToSite(showFeedback: true);
+    } finally {
+      _savingBarber = false;
+    }
   }
 
   Future<void> _deleteBarber(JsonMap barber) async {
     final id = (barber['id'] ?? '').toString().trim();
     final bName = (barber['name'] ?? 'Barbeiro').toString();
-
-    if (id.isNotEmpty) {
-      await http.delete(Uri.parse('$kFirebaseDbUrl/barbers/$id.json'));
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _barbers.removeWhere((item) {
-        final sameId =
-            id.isNotEmpty && (item['id'] ?? '').toString().trim() == id;
-        final sameName = _normalizeNameShared((item['name'] ?? '').toString()) ==
-            _normalizeNameShared(bName);
-        return sameId || sameName;
-      });
-      if (_selectedBarberTabIdx >= _barbers.length) {
-        _selectedBarberTabIdx = 0;
+    _savingBarber = true;
+    try {
+      if (id.isNotEmpty) {
+        await http.delete(Uri.parse('$kFirebaseDbUrl/barbers/$id.json'));
       }
-    });
 
-    await _publishAllConfigToSite(showFeedback: true);
+      if (!mounted) return;
+      setState(() {
+        _barbers.removeWhere((item) {
+          final sameId =
+              id.isNotEmpty && (item['id'] ?? '').toString().trim() == id;
+          final sameName =
+              _canonicalBarberKeyShared((item['name'] ?? '').toString()) ==
+                  _canonicalBarberKeyShared(bName);
+          return sameId || sameName;
+        });
+        if (_barbers.isEmpty) {
+          _barbers.add(JsonMap.from(kDefaultBarbers.first));
+        }
+        if (_selectedBarberTabIdx >= _barbers.length) {
+          _selectedBarberTabIdx = 0;
+        }
+      });
+
+      await _publishAllConfigToSite(showFeedback: true);
+    } finally {
+      _savingBarber = false;
+    }
   }
-      DateTime? _parseDateString(String raw) => _parseDateShared(raw);
+
+  DateTime? _parseDateString(String raw) => _parseDateShared(raw);
 
   String _formatDateBR(DateTime dt) => _formatDateBRShared(dt);
 
@@ -2062,7 +2168,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     final expDt = _parseDateString((member['expiresAt'] ?? '').toString());
     if (expDt == null) return true;
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+         final today = DateTime(now.year, now.month, now.day);
     final expiry = DateTime(expDt.year, expDt.month, expDt.day);
     return !expiry.isBefore(today);
   }
@@ -2093,7 +2199,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
             planOnly.add({
               'id': (p['id'] ?? '').toString(),
               'name': pName,
-              'price': double.tryParse('${p['price'] ?? 0}') ?? 0.0,
+              'price': _parseMoneyValueShared(p['price']),
               'duration': int.tryParse('${p['duration'] ?? 40}') ?? 40,
               'isPlan': true,
               'sessionsPerMonth':
@@ -2109,7 +2215,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           {
             'id': (member['planId'] ?? '').toString(),
             'name': (member['planName'] ?? 'Plano Mensal').toString(),
-            'price': double.tryParse('${member['planPrice'] ?? 0}') ?? 0.0,
+            'price': _parseMoneyValueShared(member['planPrice']),
             'duration': int.tryParse('${member['duration'] ?? 40}') ?? 40,
             'isPlan': true,
             'sessionsPerMonth':
@@ -2124,7 +2230,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           avulsosOnly.add({
             'id': (s['id'] ?? '').toString(),
             'name': (s['name'] ?? '').toString(),
-            'price': double.tryParse('${s['price'] ?? 0}') ?? 0.0,
+            'price': _parseMoneyValueShared(s['price']),
             'duration': int.tryParse('${s['duration'] ?? 30}') ?? 30,
             'isPlan': false,
             'sessionsPerMonth': 1,
@@ -2141,7 +2247,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       all.add({
         'id': (s['id'] ?? '').toString(),
         'name': (s['name'] ?? '').toString(),
-        'price': double.tryParse('${s['price'] ?? 0}') ?? 0.0,
+        'price': _parseMoneyValueShared(s['price']),
         'duration': int.tryParse('${s['duration'] ?? 30}') ?? 30,
         'isPlan': false,
         'sessionsPerMonth': 1,
@@ -2153,7 +2259,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       all.add({
         'id': (p['id'] ?? '').toString(),
         'name': (p['name'] ?? '').toString(),
-        'price': double.tryParse('${p['price'] ?? 0}') ?? 0.0,
+        'price': _parseMoneyValueShared(p['price']),
         'duration': int.tryParse('${p['duration'] ?? 40}') ?? 40,
         'isPlan': true,
         'sessionsPerMonth': int.tryParse('${p['sessionsPerMonth'] ?? 4}') ?? 4,
@@ -2217,14 +2323,15 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     final x = _canonicalBarberKeyShared(a ?? '');
     final y = _canonicalBarberKeyShared(b ?? '');
     if (x.isEmpty || y.isEmpty) return true;
-    return x == y;
+          return x == y;
   }
 
   bool _isSameDay(DateTime? a, DateTime b) {
     if (a == null) return false;
     return a.year == b.year && a.month == b.month && a.day == b.day;
   }
-      bool _hasBookingConflict({
+
+  bool _hasBookingConflict({
     required DateTime day,
     required int startMin,
     required int durationMin,
@@ -2261,8 +2368,765 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     return false;
   }
 
-  // Calcula os horários livres reais entre agendamentos e pausas,
-  // e identifica quais serviços da tabela cabem em cada janela livre!
+  double _lookupPriceByServiceName(String rawName) {
+    final norm = _normalizeNameShared(rawName);
+    if (norm.isEmpty) return 0.0;
+
+    for (final s in _services) {
+      final sn = _normalizeNameShared((s['name'] ?? '').toString());
+      if (sn == norm || (sn.isNotEmpty && (sn.contains(norm) || norm.contains(sn)))) {
+        final p = _parseMoneyValueShared(s['price']);
+        if (p > 0) return p;
+      }
+    }
+    for (final pItem in _plans) {
+      final pn = _normalizeNameShared((pItem['name'] ?? '').toString());
+      if (pn == norm || (pn.isNotEmpty && (pn.contains(norm) || norm.contains(pn)))) {
+        final pr = _parseMoneyValueShared(pItem['price']);
+        final sess = int.tryParse('${pItem['sessionsPerMonth'] ?? 4}') ?? 4;
+        if (pr > 0) return pr / (sess <= 0 ? 4 : sess);
+      }
+    }
+
+    if (norm.contains('cabelo') && norm.contains('barba')) return 65.0;
+    if (norm.contains('platinado') || norm.contains('luzes')) return 100.0;
+    if (norm.contains('maquina') || norm.contains('pente')) return 35.0;
+    if (norm.contains('cabelo') ||
+        norm.contains('corte') ||
+        norm.contains('degrade') ||
+        norm.contains('disfarcado')) {
+      return 40.0;
+    }
+    if (norm.contains('barba')) return 30.0;
+    if (norm.contains('pigment')) return 15.0;
+    if (norm.contains('pe')) return 10.0;
+    if (norm.contains('sobrancelha')) return 8.0;
+
+    return 40.0;
+  }
+
+  double _getBarberCommissionPct(String? barberName) {
+    final target = _canonicalBarberKeyShared(barberName ?? '');
+    if (target.isNotEmpty) {
+      for (final b in _barbers) {
+        final bName = _canonicalBarberKeyShared((b['name'] ?? '').toString());
+        if (bName == target) {
+          final val = _parseMoneyValueShared(b['commission'] ?? 50.0);
+          return val.clamp(0.0, 100.0);
+        }
+      }
+    }
+    return 50.0;
+  }
+
+  double _calcReceitaItem(Map item) {
+    double price = _parseMoneyValueShared(item['price'] ?? item['valor'] ?? 0);
+    if (price <= 0 && item['name'] != null) {
+      price = _lookupPriceByServiceName(item['name'].toString());
+    }
+    final bool isPlan = item['isPlan'] == true;
+    final int sessions = int.tryParse('${item['sessionsPerMonth'] ?? 4}') ?? 4;
+    return isPlan ? (price / (sessions <= 0 ? 4 : sessions)) : price;
+  }
+
+  double _calcBookingValue(Map b) {
+    double sum = 0;
+    final items = b['items'];
+    if (items is List) {
+      for (final it in items.whereType()) {
+        sum += _calcReceitaItem(it);
+      }
+    }
+    if (sum <= 0) {
+      for (final k in ['price', 'total', 'valor', 'amount', 'servicePrice']) {
+        final v = _parseMoneyValueShared(b[k]);
+        if (v > 0) {
+          sum = v;
+          break;
+        }
+      }
+    }
+    if (sum <= 0) {
+      final srvText =
+          (b['serviceName'] ?? b['service'] ?? b['servico'] ?? '').toString();
+      sum = _lookupPriceByServiceName(srvText);
+    }
+    return sum;
+  }
+
+  double _calcBookingCommission(Map b) {
+    final pct = _getBarberCommissionPct(_extractBookingBarberRaw(b));
+    return _calcBookingValue(b) * (pct / 100.0);
+  }
+
+  double _calcBookingShopNet(Map b) {
+    final total = _calcBookingValue(b);
+    final barberShare = _calcBookingCommission(b);
+    return (total - barberShare).clamp(0.0, double.infinity);
+  }
+
+  bool _isCompletedStatus(Map b) {
+    final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
+    return st == 'concluído' || st == 'concluido';
+  }
+
+  DateTime? _parseBookingDate(Map b) {
+    final rawDate = _extractBookingDateRaw(b);
+    if (rawDate.isNotEmpty) {
+      final parsed = _parseDateString(rawDate);
+      if (parsed != null) return parsed;
+    }
+    final created = (b['createdAt'] ?? '').toString().trim();
+    if (created.isNotEmpty) {
+              final parsed = DateTime.tryParse(created);
+      if (parsed != null) {
+        return DateTime(parsed.year, parsed.month, parsed.day);
+      }
+    }
+    return null;
+  }
+
+  bool _matchesPeriod(Map b, String period) {
+    final dt = _parseBookingDate(b);
+    if (dt == null) return true;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    if (period == 'diario') {
+      return dt.year == today.year &&
+          dt.month == today.month &&
+          dt.day == today.day;
+    }
+    if (period == 'mensal') {
+      return dt.year == today.year && dt.month == today.month;
+    }
+    final weekStart = today.subtract(const Duration(days: 6));
+    final weekEnd = today.add(const Duration(days: 1));
+    return !dt.isBefore(weekStart) && dt.isBefore(weekEnd);
+  }
+
+  bool _shouldCountBooking(Map b, {bool onlyCompleted = true}) {
+    final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
+    if (st == 'cancelado' ||
+        st == 'cancelada' ||
+        st == 'não concluído' ||
+        st == 'nao concluido') {
+      return false;
+    }
+    if (onlyCompleted) {
+      return st == 'concluído' || st == 'concluido';
+    }
+    return true;
+  }
+
+  JsonMap _periodFinancialSummary(
+    String period, {
+    bool onlyCompleted = true,
+  }) {
+    double faturamento = 0;
+    double comissao = 0;
+    double barbearia = 0;
+    int count = 0;
+    for (final b in _bookings) {
+      if (!_shouldCountBooking(b, onlyCompleted: onlyCompleted)) continue;
+      if (!_matchesPeriod(b, period)) continue;
+      final r = _calcBookingValue(b);
+      final c = _calcBookingCommission(b);
+      final l = (r - c).clamp(0.0, double.infinity);
+      faturamento += r;
+      comissao += c;
+      barbearia += l;
+      count++;
+    }
+    return {
+      'faturamento': faturamento,
+      'comissao': comissao,
+      'barbearia': barbearia,
+      'count': count,
+    };
+  }
+
+  List<String> _allKeysForBooking(Map b) {
+    final list = <String>[];
+    final mainKey = (b['firebaseKey'] ?? '').toString();
+    if (mainKey.isNotEmpty) list.add(mainKey);
+    if (b['_mergedFirebaseKeys'] is List) {
+      for (final mk in (b['_mergedFirebaseKeys'] as List)) {
+        if (mk.toString().isNotEmpty) list.add(mk.toString());
+      }
+    }
+    return list.toSet().toList();
+  }
+
+  Future<void> _patchBookingKeys(
+    List<String> keys,
+    JsonMap patch,
+  ) async {
+    final cleanKeys = keys.where((k) => k.isNotEmpty).toSet().toList();
+    if (cleanKeys.isEmpty) return;
+
+    final primaryKey = cleanKeys.first;
+    await http.patch(
+      Uri.parse('$kFirebaseDbUrl/bookings/$primaryKey.json'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(patch),
+    );
+
+    if (cleanKeys.length > 1) {
+      for (final extraKey in cleanKeys.skip(1)) {
+        await http.delete(Uri.parse('$kFirebaseDbUrl/bookings/$extraKey.json'));
+      }
+    }
+    await _publishAllConfigToSite();
+  }
+
+  String _buildServiceSummary(Map b) {
+    final List<String> srvNames = [];
+    if (b['items'] is List) {
+      for (final it in (b['items'] as List).whereType()) {
+        if (it['name'] != null) {
+          srvNames.add(it['name'].toString());
+        }
+      }
+    }
+    if (srvNames.isNotEmpty) return srvNames.join(' + ');
+    final fallback = (b['serviceName'] ?? b['service'] ?? '').toString().trim();
+    return fallback.isEmpty ? 'Cabelo Disfarçado / Degradê' : fallback;
+  }
+
+  Future<void> _openWhatsApp(Map b, {bool rescheduled = false}) async {
+    final client = _extractBookingClientName(b);
+    final dateLbl = _extractBookingDateRaw(b);
+    final timeLbl = _extractBookingTimeRaw(b);
+    final barber = _extractBookingBarberRaw(b);
+    final srvSummary = _buildServiceSummary(b);
+
+    final rawPhone =
+        _extractBookingClientPhone(b).replaceAll(RegExp(r'\D'), '');
+
+    String normalizedPhone = rawPhone;
+    if (normalizedPhone.length >= 10 && !normalizedPhone.startsWith('55')) {
+      normalizedPhone = '55$normalizedPhone';
+    }
+
+    final reminderText = rescheduled
+        ? 'Olá $client! Seu horário na *Barbearia Mr Jone* foi atualizado para *$dateLbl* às *$timeLbl* ($srvSummary com *$barber*). Estamos à disposição!'
+        : 'Olá $client! Lembrete da *Barbearia Mr Jone*: seu horário está marcado para *$dateLbl* às *$timeLbl* ($srvSummary com *$barber*). Estamos à sua espera!';
+
+    final encodedMsg = Uri.encodeComponent(reminderText);
+    final Uri waUri = normalizedPhone.length >= 12
+        ? Uri.parse(
+            'https://api.whatsapp.com/send?phone=$normalizedPhone&text=$encodedMsg')
+        : Uri.parse('https://api.whatsapp.com/send?text=$encodedMsg');
+
+    try {
+      await launchUrl(waUri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_unlocked) {
+      return Scaffold(
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Container(
+                              constraints: const BoxConstraints(maxWidth: 400),
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: const Color(0xFF141417),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0x55D4AF37)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.content_cut,
+                      size: 48, color: Color(0xFFD4AF37)),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'BARBEARIA MR JONE',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFFF3D97E),
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  TextField(
+                    controller: _passController,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    onSubmitted: (_) => _checkPass(),
+                    decoration: InputDecoration(
+                      labelText: 'Palavra-passe Admin',
+                      prefixIcon: const Icon(Icons.lock_outline,
+                          color: Color(0xFFD4AF37)),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFD4AF37),
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: _checkPass,
+                      child: const Text('ENTRAR NA GESTÃO',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final List<Widget> tabs = [
+      _buildAgendaAndAccountingTab(),
+      _buildCatalogTab(),
+      _buildExpedienteTab(),
+      _buildClientsAndPlansTab(),
+      _buildBarbersTab(),
+      _buildSettingsTab(),
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF141417),
+        title: const Text(
+          'MR JONE • GESTÃO COMPLETA',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.bold,
+            color: Color(0xFFF3D97E),
+          ),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh, color: Color(0xFFD4AF37)),
+            onPressed: _syncAll,
+          ),
+        ],
+      ),
+      body: IndexedStack(index: _tabIndex, children: tabs),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _tabIndex,
+        onTap: (idx) => setState(() => _tabIndex = idx),
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: const Color(0xFF141417),
+        selectedItemColor: const Color(0xFFD4AF37),
+        unselectedItemColor: Colors.white60,
+        selectedFontSize: 11,
+        unselectedFontSize: 10,
+        items: const [
+          BottomNavigationBarItem(
+              icon: Icon(Icons.calendar_view_day), label: 'Agenda/Caixa'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.attach_money), label: 'Preços'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.access_time), label: 'Horários'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.card_membership), label: 'Planos/Cli'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.people), label: 'Barbeiros'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.settings), label: 'Ajustes'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeaderBanner() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1A1915),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0x44D4AF37)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.sync, size: 16, color: Color(0xFFD4AF37)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _statusMsg,
+              style: const TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAgendaAndAccountingTab() {
+    final diario = _periodFinancialSummary('diario',
+        onlyCompleted: _onlyCompletedInAccounting);
+    final semanal = _periodFinancialSummary('semanal',
+        onlyCompleted: _onlyCompletedInAccounting);
+    final mensal = _periodFinancialSummary('mensal',
+        onlyCompleted: _onlyCompletedInAccounting);
+
+    final accountingFilteredBookings = _bookings.where((b) {
+      if (!_shouldCountBooking(b, onlyCompleted: _onlyCompletedInAccounting)) {
+        return false;
+      }
+      return _matchesPeriod(b, _accountingPeriodFilter);
+    }).toList();
+
+    return RefreshIndicator(
+      onRefresh: _syncAll,
+              child: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          _buildHeaderBanner(),
+          _buildScheduleGridSection(),
+          Card(
+            color: const Color(0xFF141417),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0x44D4AF37)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'DIVISÃO DE FATURAMENTO (BRUTO / BARBEIRO / BARBEARIA)',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFF3D97E),
+                          ),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          const Text('Só concluídos',
+                              style: TextStyle(fontSize: 10)),
+                          Switch(
+                            value: _onlyCompletedInAccounting,
+                            activeColor: const Color(0xFFD4AF37),
+                            onChanged: (v) =>
+                                setState(() => _onlyCompletedInAccounting = v),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  Table(
+                    border: TableBorder.all(color: const Color(0x33D4AF37)),
+                    columnWidths: const {
+                      0: FlexColumnWidth(1.2),
+                      1: FlexColumnWidth(1.1),
+                      2: FlexColumnWidth(1.1),
+                      3: FlexColumnWidth(1.1),
+                    },
+                    children: [
+                      const TableRow(
+                        decoration: BoxDecoration(color: Color(0xFF231D09)),
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Período',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFFF3D97E))),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Total Bruto',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.greenAccent)),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Barbeiros',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.orangeAccent)),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Barbearia',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.lightBlueAccent)),
+                          ),
+                        ],
+                      ),
+                      _buildAccountingTableRow('Diário', diario),
+                      _buildAccountingTableRow('Semanal', semanal),
+                      _buildAccountingTableRow('Mensal', mensal),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      _periodChip('diario', 'Diário'),
+                      const SizedBox(width: 6),
+                      _periodChip('semanal', 'Semanal'),
+                      const SizedBox(width: 6),
+                      _periodChip('mensal', 'Mensal'),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ...accountingFilteredBookings.map((b) {
+                    final total = _calcBookingValue(b);
+                    final com = _calcBookingCommission(b);
+                    final shop = _calcBookingShopNet(b);
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1B1B20),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${_extractBookingClientName(b)} • ${_extractBookingBarberRaw(b)} (${_extractBookingTimeRaw(b)})',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ),
+                          Text(
+                            'Bruto: R\$ ${total.toStringAsFixed(2)} | Brb: R\$ ${com.toStringAsFixed(2)} | Casa: R\$ ${shop.toStringAsFixed(2)}',
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.greenAccent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  TableRow _buildAccountingTableRow(String label, JsonMap data) {
+    return TableRow(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            '$label
+(${data['count']})',
+            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+          ),
+                    ),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['faturamento'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.greenAccent),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['comissao'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.orangeAccent),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['barbearia'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.lightBlueAccent),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _periodChip(String key, String label) {
+    final selected = _accountingPeriodFilter == key;
+    return ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 11)),
+      selected: selected,
+      selectedColor: const Color(0xFFD4AF37),
+      labelStyle: TextStyle(
+        color: selected ? Colors.black : Colors.white,
+        fontWeight: FontWeight.bold,
+      ),
+      onSelected: (_) => setState(() => _accountingPeriodFilter = key),
+    );
+  }
+
+  Widget _buildBookedClientCard(JsonMap bk, String barberName) {
+    final bool isDone = _isCompletedStatus(bk);
+    final int startM = _timeToMinutes(_extractBookingTimeRaw(bk)) ?? 0;
+    final int durM = _bookingDurationMinutes(bk);
+    final String startStr = _minutesToTime(startM);
+    final String endStr = _minutesToTime(startM + durM);
+    final String cName = _extractBookingClientName(bk);
+    final String cPhone = _extractBookingClientPhone(bk);
+    final String srvSummary = _buildServiceSummary(bk);
+    final double val = _calcBookingValue(bk);
+    final double com = _calcBookingCommission(bk);
+    final double shop = _calcBookingShopNet(bk);
+    final String stLabel = (bk['status'] ?? 'confirmado').toString();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isDone ? const Color(0xFF132619) : const Color(0xFF261F0A),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isDone
+              ? Colors.greenAccent.withValues(alpha: 0.7)
+              : const Color(0xFFD4AF37),
+          width: 1.2,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: isDone ? Colors.greenAccent : const Color(0xFFD4AF37),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '$startStr
+até
+$endStr',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11,
+                    height: 1.15,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$cName • $startStr até $endStr (${durM}m)',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: Color(0xFFF3D97E),
+                      ),
+                    ),
+                    if (cPhone.isNotEmpty)
+                      Text('Tel: $cPhone',
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white70)),
+                    Text('$srvSummary • $barberName ($stLabel)',
+                        style:
+                            const TextStyle(fontSize: 12, color: Colors.white)),
+                    Text(
+                      'Total: R\$ ${val.toStringAsFixed(2)} • Barbeiro: R\$ ${com.toStringAsFixed(2)} • Barbearia: R\$ ${shop.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.greenAccent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.edit_note,
+                    color: Color(0xFFF3D97E), size: 26),
+                onPressed: () => _openEditBookingDialog(bk),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              _miniActionBtn(
+                label: 'Trocar Serviço',
+                icon: Icons.swap_horiz,
+                color: const Color(0xFFF3D97E),
+                onTap: () => _openEditBookingDialog(bk),
+              ),
+              _miniActionBtn(
+                label: isDone ? 'Concluído ✓' : 'Concluir',
+                icon: Icons.check_circle_outline,
+                color: Colors.greenAccent,
+                onTap: () async {
+                  final resolvedVal = _calcBookingValue(bk);
+                                      await _patchBookingKeys(_allKeysForBooking(bk), {
+                    'status': 'concluído',
+                    'attended': true,
+                    'price': resolvedVal,
+                    'total': resolvedVal,
+                    'completedAt': DateTime.now().toIso8601String(),
+                  });
+                  await _fetchBookings(silent: true);
+                },
+              ),
+              _miniActionBtn(
+                label: 'WhatsApp',
+                icon: Icons.chat,
+                color: Colors.lightGreenAccent,
+                onTap: () => _openWhatsApp(bk),
+              ),
+              _miniActionBtn(
+                label: 'Excluir',
+                icon: Icons.delete_outline,
+                color: Colors.redAccent,
+                onTap: () => _deleteBookingAndFreeSiteSlot(bk),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   List<JsonMap> _buildServiceBasedTimelineItems({
     required DateTime day,
     required String barberFilter,
@@ -2287,12 +3151,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       final bDur = _bookingDurationMinutes(b);
       final endM = startM + bDur;
 
-      dayBookings.add({
-        'booking': b,
-        'startMin': startM,
-        'endMin': endM,
-      });
-
+      dayBookings.add({'booking': b, 'startMin': startM, 'endMin': endM});
       timeline.add({
         'type': 'booking',
         'startMin': startM,
@@ -2348,9 +3207,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       for (final turno in turnos) {
         final int turnStart = turno['start'] ?? 0;
         final int turnEnd = turno['end'] ?? 0;
-
-        // Reúne todos os bloqueios (agendamentos + pausas) dentro deste turno
         final List<IntMap> blocks = [];
+
         for (final bk in dayBookings) {
           final int bs = bk['startMin'] as int;
           final int be = bk['endMin'] as int;
@@ -2374,55 +3232,28 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
         blocks.sort((a, b) => (a['start'] ?? 0).compareTo(b['start'] ?? 0));
 
-        // Mescla bloqueios sobrepostos e extrai as janelas livres reais
         final List<IntMap> freeGaps = [];
         int cursor = turnStart;
         for (final blk in blocks) {
           final int bs = blk['start'] ?? 0;
           final int be = blk['end'] ?? 0;
-          if (bs > cursor) {
-            freeGaps.add({'start': cursor, 'end': bs});
-          }
-          if (be > cursor) {
-            cursor = be;
-          }
+          if (bs > cursor) freeGaps.add({'start': cursor, 'end': bs});
+          if (be > cursor) cursor = be;
         }
-        if (cursor < turnEnd) {
-          freeGaps.add({'start': cursor, 'end': turnEnd});
-        }
+        if (cursor < turnEnd) freeGaps.add({'start': cursor, 'end': turnEnd});
 
-        // Para cada janela livre, filtra os serviços da tabela que cabem nela
         for (final gap in freeGaps) {
           final int gStart = gap['start'] ?? 0;
           final int gEnd = gap['end'] ?? 0;
           final int gapDuration = gEnd - gStart;
-
           if (gapDuration < minServiceDuration) continue;
 
-          if (serviceDurationMin > 0) {
-            // Se o usuário selecionou um serviço específico no filtro,
-            // só mostra a janela se aquele serviço couber nela!
-            if (gapDuration >= serviceDurationMin) {
-              final fitting = activeServices.where((s) {
-                final d = int.tryParse('${s['duration'] ?? 40}') ?? 40;
-                return d <= gapDuration;
-              }).toList();
-
-              timeline.add({
-                'type': 'free',
-                'startMin': gStart,
-                'endMin': gEnd,
-                'duration': gapDuration,
-                'fittingServices': fitting,
-              });
-            }
-          } else {
-            // Modo automático: mostra toda janela livre onde cabe pelo menos 1 serviço
+          if (serviceDurationMin == 0 || gapDuration >= serviceDurationMin) {
             final fitting = activeServices.where((s) {
               final d = int.tryParse('${s['duration'] ?? 40}') ?? 40;
               return d <= gapDuration;
             }).toList();
-
+              
             if (fitting.isNotEmpty) {
               timeline.add({
                 'type': 'free',
@@ -2437,866 +3268,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       }
     }
 
-    timeline.sort((a, b) {
-      final sa = a['startMin'] as int;
-      final sb = b['startMin'] as int;
-      if (sa != sb) return sa.compareTo(sb);
-      if (a['type'] == 'booking' && b['type'] != 'booking') return -1;
-      if (a['type'] != 'booking' && b['type'] == 'booking') return 1;
-      return 0;
-    });
-
+    timeline.sort((a, b) => (a['startMin'] as int).compareTo(b['startMin'] as int));
     return timeline;
-  }
-      bool _isCompletedStatus(Map b) {
-    final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
-    return st == 'concluído' || st == 'concluido';
-  }
-
-  DateTime? _parseBookingDate(Map b) {
-    final rawDate = _extractBookingDateRaw(b);
-    if (rawDate.isNotEmpty) {
-      final parsed = _parseDateString(rawDate);
-      if (parsed != null) return parsed;
-    }
-
-    final created = (b['createdAt'] ?? '').toString().trim();
-    if (created.isNotEmpty) {
-      final parsed = DateTime.tryParse(created);
-      if (parsed != null) {
-        return DateTime(parsed.year, parsed.month, parsed.day);
-      }
-    }
-    return null;
-  }
-
-  bool _matchesPeriod(Map b, String period) {
-    final dt = _parseBookingDate(b);
-    if (dt == null) return true;
-
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-
-    if (period == 'diario') {
-      return dt.year == today.year &&
-          dt.month == today.month &&
-          dt.day == today.day;
-    }
-
-    if (period == 'mensal') {
-      return dt.year == today.year && dt.month == today.month;
-    }
-
-    final weekStart = today.subtract(const Duration(days: 6));
-    final weekEnd = today.add(const Duration(days: 1));
-    return !dt.isBefore(weekStart) && dt.isBefore(weekEnd);
-  }
-
-  double _getBarberCommissionPct(String? barberName) {
-    final target = _canonicalBarberKeyShared(barberName ?? '');
-    if (target.isNotEmpty) {
-      for (final b in _barbers) {
-        final bName = _canonicalBarberKeyShared((b['name'] ?? '').toString());
-        if (bName == target) {
-          final val = double.tryParse('${b['commission'] ?? 50.0}') ?? 50.0;
-          return val.clamp(0.0, 100.0);
-        }
-      }
-    }
-    return 50.0;
-  }
-
-  double _calcReceitaItem(Map item) {
-    final double price = double.tryParse('${item['price'] ?? 0}') ?? 0;
-    final bool isPlan = item['isPlan'] == true;
-    final int sessions = int.tryParse('${item['sessionsPerMonth'] ?? 4}') ?? 4;
-    return isPlan ? (price / (sessions <= 0 ? 4 : sessions)) : price;
-  }
-
-  double _calcBookingValue(Map b) {
-    double sum = 0;
-    final items = b['items'];
-    if (items is List) {
-      for (final it in items.whereType()) {
-        sum += _calcReceitaItem(it);
-      }
-    }
-    if (sum == 0) {
-      final fallbackPrice =
-          double.tryParse('${b['price'] ?? b['total'] ?? 0}') ?? 0;
-      if (fallbackPrice > 0) sum = fallbackPrice;
-    }
-    return sum;
-  }
-
-  double _calcBookingCommission(Map b) {
-    final pct = _getBarberCommissionPct(_extractBookingBarberRaw(b));
-    return _calcBookingValue(b) * (pct / 100.0);
-  }
-
-  bool _shouldCountBooking(Map b, {bool onlyCompleted = true}) {
-    final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
-    if (st == 'cancelado' ||
-        st == 'cancelada' ||
-        st == 'não concluído' ||
-        st == 'nao concluido') {
-      return false;
-    }
-    if (onlyCompleted) {
-      return st == 'concluído' || st == 'concluido';
-    }
-    return true;
-  }
-
-  JsonMap _periodFinancialSummary(
-    String period, {
-    bool onlyCompleted = true,
-  }) {
-    double faturamento = 0;
-    double comissao = 0;
-    int count = 0;
-    for (final b in _bookings) {
-      if (!_shouldCountBooking(b, onlyCompleted: onlyCompleted)) continue;
-      if (!_matchesPeriod(b, period)) continue;
-      final r = _calcBookingValue(b);
-      final c = _calcBookingCommission(b);
-      faturamento += r;
-      comissao += c;
-      count++;
-    }
-    return {
-      'faturamento': faturamento,
-      'comissao': comissao,
-      'count': count,
-    };
-  }
-      List<String> _allKeysForBooking(Map b) {
-    final list = <String>[];
-    final mainKey = (b['firebaseKey'] ?? '').toString();
-    if (mainKey.isNotEmpty) list.add(mainKey);
-    if (b['_mergedFirebaseKeys'] is List) {
-      for (final mk in (b['_mergedFirebaseKeys'] as List)) {
-        if (mk.toString().isNotEmpty) list.add(mk.toString());
-      }
-    }
-    return list.toSet().toList();
-  }
-
-  Future<void> _patchBookingKeys(
-    List<String> keys,
-    JsonMap patch,
-  ) async {
-    final cleanKeys = keys.where((k) => k.isNotEmpty).toSet().toList();
-    if (cleanKeys.isEmpty) return;
-
-    final primaryKey = cleanKeys.first;
-    await http.patch(
-      Uri.parse('$kFirebaseDbUrl/bookings/$primaryKey.json'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(patch),
-    );
-
-    if (cleanKeys.length > 1) {
-      for (final extraKey in cleanKeys.skip(1)) {
-        await http.delete(Uri.parse('$kFirebaseDbUrl/bookings/$extraKey.json'));
-      }
-    }
-    await _publishAllConfigToSite();
-  }
-
-  String _buildServiceSummary(Map b) {
-    final List<String> srvNames = [];
-    if (b['items'] is List) {
-      for (final it in (b['items'] as List).whereType()) {
-        if (it['name'] != null) {
-          srvNames.add(it['name'].toString());
-        }
-      }
-    }
-    if (srvNames.isNotEmpty) return srvNames.join(' + ');
-    final fallback = (b['serviceName'] ?? b['service'] ?? '').toString().trim();
-    return fallback.isEmpty ? 'Atendimento agendado' : fallback;
-  }
-
-  Future<void> _openWhatsApp(Map b, {bool rescheduled = false}) async {
-    final client = _extractBookingClientName(b);
-    final dateLbl = _extractBookingDateRaw(b);
-    final timeLbl = _extractBookingTimeRaw(b);
-    final barber = _extractBookingBarberRaw(b);
-    final srvSummary = _buildServiceSummary(b);
-
-    final rawPhone =
-        _extractBookingClientPhone(b).replaceAll(RegExp(r'\D'), '');
-
-    String normalizedPhone = rawPhone;
-    if (normalizedPhone.length >= 10 && !normalizedPhone.startsWith('55')) {
-      normalizedPhone = '55$normalizedPhone';
-    }
-
-    final reminderText = rescheduled
-        ? 'Olá $client! Seu horário na *Barbearia Mr Jone* foi atualizado para *$dateLbl* às *$timeLbl* ($srvSummary com *$barber*). Estamos à disposição!'
-        : 'Olá $client! Lembrete da *Barbearia Mr Jone*: seu horário está marcado para *$dateLbl* às *$timeLbl* ($srvSummary com *$barber*). Estamos à sua espera!';
-
-    final encodedMsg = Uri.encodeComponent(reminderText);
-    final Uri waUri = normalizedPhone.length >= 12
-        ? Uri.parse(
-            'https://api.whatsapp.com/send?phone=$normalizedPhone&text=$encodedMsg')
-        : Uri.parse('https://api.whatsapp.com/send?text=$encodedMsg');
-
-    try {
-      final launched = await launchUrl(
-        waUri,
-        mode: LaunchMode.externalApplication,
-      );
-      if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Não foi possível abrir o WhatsApp neste dispositivo.'),
-          ),
-        );
-      }
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Erro ao tentar abrir o WhatsApp.')),
-      );
-    }
-  }
-      @override
-  Widget build(BuildContext context) {
-    if (!_unlocked) {
-      return Scaffold(
-        body: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 400),
-              padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: const Color(0xFF141417),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: const Color(0x55D4AF37)),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.content_cut,
-                    size: 48,
-                    color: Color(0xFFD4AF37),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'BARBEARIA MR JONE',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFFF3D97E),
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Painel Administrativo & Sincronização Site',
-                    style: TextStyle(fontSize: 12, color: Colors.white70),
-                  ),
-                  const SizedBox(height: 20),
-                  TextField(
-                    controller: _passController,
-                    obscureText: true,
-                    keyboardType: TextInputType.number,
-                    onSubmitted: (_) => _checkPass(),
-                    decoration: InputDecoration(
-                      labelText: 'Palavra-passe Admin',
-                      prefixIcon: const Icon(Icons.lock_outline,
-                          color: Color(0xFFD4AF37)),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 46,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFD4AF37),
-                        foregroundColor: Colors.black,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: _checkPass,
-                      child: const Text(
-                        'ENTRAR NA GESTÃO',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    final List<Widget> tabs = [
-      _buildAgendaAndAccountingTab(),
-      _buildCatalogTab(),
-      _buildExpedienteTab(),
-      _buildClientsAndPlansTab(),
-      _buildBarbersTab(),
-      _buildSettingsTab(),
-    ];
-
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF141417),
-        title: const Text(
-          'MR JONE • GESTÃO COMPLETA',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.bold,
-            color: Color(0xFFF3D97E),
-          ),
-        ),
-        actions: [
-          Stack(
-            children: [
-              IconButton(
-                tooltip: 'Novas notificações',
-                icon: const Icon(Icons.notifications, color: Color(0xFFD4AF37)),
-                onPressed: () {
-                  setState(() => _newAlerts.clear());
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Alertas visualizados.')),
-                  );
-                },
-              ),
-              if (_newAlerts.isNotEmpty)
-                Positioned(
-                  right: 8,
-                  top: 8,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(
-                      color: Colors.redAccent,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Text(
-                      '${_newAlerts.length}',
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          IconButton(
-            tooltip: 'Puxar agendamentos do Site agora',
-            icon: _loading
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Color(0xFFD4AF37),
-                    ),
-                  )
-                : const Icon(Icons.refresh, color: Color(0xFFD4AF37)),
-            onPressed: _syncAll,
-          ),
-        ],
-      ),
-      body: IndexedStack(
-        index: _tabIndex,
-        children: tabs,
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _tabIndex,
-        onTap: (idx) => setState(() => _tabIndex = idx),
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: const Color(0xFF141417),
-        selectedItemColor: const Color(0xFFD4AF37),
-        unselectedItemColor: Colors.white60,
-        selectedFontSize: 11,
-        unselectedFontSize: 10,
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.calendar_view_day),
-            label: 'Agenda/Caixa',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.attach_money),
-            label: 'Preços',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.access_time),
-            label: 'Horários',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.card_membership),
-            label: 'Planos/Cli',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.people),
-            label: 'Barbeiros',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.settings),
-            label: 'Ajustes',
-          ),
-        ],
-      ),
-    );
-  }
-      Widget _buildHeaderBanner() {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1A1915),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0x44D4AF37)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.sync, size: 16, color: Color(0xFFD4AF37)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _statusMsg,
-              style: const TextStyle(fontSize: 11, color: Colors.white70),
-            ),
-          ),
-          const Text(
-            'POR SERVIÇO',
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
-              color: Colors.greenAccent,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAgendaAndAccountingTab() {
-    final diario = _periodFinancialSummary(
-      'diario',
-      onlyCompleted: _onlyCompletedInAccounting,
-    );
-    final semanal = _periodFinancialSummary(
-      'semanal',
-      onlyCompleted: _onlyCompletedInAccounting,
-    );
-    final mensal = _periodFinancialSummary(
-      'mensal',
-      onlyCompleted: _onlyCompletedInAccounting,
-    );
-
-    final List<JsonMap> accountingFilteredBookings = _bookings.where((b) {
-      if (!_shouldCountBooking(b, onlyCompleted: _onlyCompletedInAccounting)) {
-        return false;
-      }
-      return _matchesPeriod(b, _accountingPeriodFilter);
-    }).toList();
-
-    return RefreshIndicator(
-      onRefresh: _syncAll,
-      child: ListView(
-        padding: const EdgeInsets.all(12),
-        children: [
-          _buildHeaderBanner(),
-          _buildScheduleGridSection(),
-          Card(
-            color: const Color(0xFF141417),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: const BorderSide(color: Color(0x44D4AF37)),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'FATURAMENTO & COMISSÃO BARBEIROS',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFFF3D97E),
-                          ),
-                        ),
-                      ),
-                      Row(
-                        children: [
-                          const Text('Só concluídos',
-                              style: TextStyle(fontSize: 10)),
-                          Switch(
-                            value: _onlyCompletedInAccounting,
-                            activeColor: const Color(0xFFD4AF37),
-                            onChanged: (v) =>
-                                setState(() => _onlyCompletedInAccounting = v),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Table(
-                    border: TableBorder.all(
-                      color: const Color(0x33D4AF37),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    columnWidths: const {
-                      0: FlexColumnWidth(1.4),
-                      1: FlexColumnWidth(1.3),
-                      2: FlexColumnWidth(1.3),
-                    },
-                    children: [
-                      const TableRow(
-                        decoration: BoxDecoration(color: Color(0xFF231D09)),
-                        children: [
-                          Padding(
-                            padding: EdgeInsets.all(6),
-                            child: Text('Período',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFFF3D97E))),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.all(6),
-                            child: Text('Faturamento',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.greenAccent)),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.all(6),
-                            child: Text('Comissão Barbeiros',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.orangeAccent)),
-                          ),
-                        ],
-                      ),
-                      _buildAccountingTableRow('Diário (Hoje)', diario),
-                      _buildAccountingTableRow('Semanal (7d)', semanal),
-                      _buildAccountingTableRow('Mensal (Mês)', mensal),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      _periodChip('diario', 'Diário'),
-                      const SizedBox(width: 6),
-                      _periodChip('semanal', 'Semanal'),
-                      const SizedBox(width: 6),
-                      _periodChip('mensal', 'Mensal'),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  if (accountingFilteredBookings.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: Text(
-                        'Nenhum atendimento contabilizado neste período.',
-                        style: TextStyle(fontSize: 12, color: Colors.white60),
-                      ),
-                    )
-                  else
-                    Table(
-                      border: TableBorder.all(color: Colors.white12),
-                      columnWidths: const {
-                        0: FlexColumnWidth(2.0),
-                        1: FlexColumnWidth(1.8),
-                        2: FlexColumnWidth(1.1),
-                        3: FlexColumnWidth(1.1),
-                      },
-                      children: [
-                        const TableRow(
-                          decoration: BoxDecoration(color: Color(0xFF1D1D22)),
-                          children: [
-                            Padding(
-                              padding: EdgeInsets.all(6),
-                              child: Text('Cliente',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFFF3D97E))),
-                            ),
-                            Padding(
-                              padding: EdgeInsets.all(6),
-                              child: Text('Serviço',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold)),
-                            ),
-                            Padding(
-                              padding: EdgeInsets.all(6),
-                              child: Text('Barbeiro',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold)),
-                            ),
-                            Padding(
-                              padding: EdgeInsets.all(6),
-                              child: Text('Valor',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.greenAccent)),
-                            ),
-                          ],
-                        ),
-                        ...accountingFilteredBookings.map((b) {
-                          final val = _calcBookingValue(b);
-                          return TableRow(
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: Text(
-                                  '${_extractBookingClientName(b)} (${_extractBookingTimeRaw(b)})',
-                                  style: const TextStyle(fontSize: 11),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: Text(
-                                  _buildServiceSummary(b),
-                                  style: const TextStyle(
-                                      fontSize: 11, color: Colors.white70),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: Text(
-                                  _extractBookingBarberRaw(b),
-                                  style: const TextStyle(fontSize: 11),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: Text(
-                                  'R\$ ${val.toStringAsFixed(2)}',
-                                  style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.greenAccent),
-                                ),
-                              ),
-                            ],
-                          );
-                        }),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-      TableRow _buildAccountingTableRow(String label, JsonMap data) {
-    return TableRow(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(6),
-          child: Text(
-            '$label\n(${data['count']} atend.)',
-            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(6),
-          child: Text(
-            'R\$ ${(data['faturamento'] as double).toStringAsFixed(2)}',
-            style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              color: Colors.greenAccent,
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(6),
-          child: Text(
-            'R\$ ${(data['comissao'] as double).toStringAsFixed(2)}',
-            style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              color: Colors.orangeAccent,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _periodChip(String key, String label) {
-    final selected = _accountingPeriodFilter == key;
-    return ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 11)),
-      selected: selected,
-      selectedColor: const Color(0xFFD4AF37),
-      labelStyle: TextStyle(
-        color: selected ? Colors.black : Colors.white,
-        fontWeight: FontWeight.bold,
-      ),
-      onSelected: (_) => setState(() => _accountingPeriodFilter = key),
-    );
-  }
-
-  Widget _buildBookedClientCard(JsonMap bk, String barberName) {
-    final bool isDone = _isCompletedStatus(bk);
-    final int startM = _timeToMinutes(_extractBookingTimeRaw(bk)) ?? 0;
-    final int durM = _bookingDurationMinutes(bk);
-    final String startStr = _minutesToTime(startM);
-    final String endStr = _minutesToTime(startM + durM);
-    final String cName = _extractBookingClientName(bk);
-    final String cPhone = _extractBookingClientPhone(bk);
-    final String srvSummary = _buildServiceSummary(bk);
-    final double val = _calcBookingValue(bk);
-    final String stLabel = (bk['status'] ?? 'confirmado').toString();
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: isDone ? const Color(0xFF132619) : const Color(0xFF261F0A),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: isDone
-              ? Colors.greenAccent.withValues(alpha: 0.7)
-              : const Color(0xFFD4AF37),
-          width: 1.2,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                decoration: BoxDecoration(
-                  color: isDone ? Colors.greenAccent : const Color(0xFFD4AF37),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '$startStr\naté\n$endStr',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.black,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 11,
-                    height: 1.15,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '$cName • $startStr até $endStr (${durM}m)',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: Color(0xFFF3D97E),
-                      ),
-                    ),
-                    if (cPhone.isNotEmpty)
-                      Text(
-                        'Tel: $cPhone',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Colors.white70,
-                        ),
-                      ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$srvSummary • $barberName ($stLabel)',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Text(
-                      'Valor: R\$ ${val.toStringAsFixed(2)}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Colors.greenAccent,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Trocar Serviço / Editar Horário',
-                icon: const Icon(Icons.edit_note,
-                    color: Color(0xFFF3D97E), size: 26),
-                onPressed: () => _openEditBookingDialog(bk),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              _miniActionBtn(
-                label: 'Trocar Serviço',
-                icon: Icons.swap_horiz,
-                color: const Color(0xFFF3D97E),
-                onTap: () => _openEditBookingDialog(bk),
-              ),
-              _miniActionBtn(
-                label: isDone ? 'Concluído ✓' : 'Concluir',
-                icon: Icons.check_circle_outline,
-                color: Colors.greenAccent,
-                onTap: () async {
-                  await _patchBookingKeys(_allKeysForBooking(bk), {
-                    'status': 'concluído',
-                    'attended': true,
-                    'completedAt': DateTime.now().toIso8601String(),
-                  });
-                  await _fetchBookings(silent: true);
-                },
-              ),
-              _miniActionBtn(
-                label: 'WhatsApp',
-                icon: Icons.chat,
-                color: Colors.lightGreenAccent,
-                onTap: () => _openWhatsApp(bk),
-              ),
-              _miniActionBtn(
-                label: 'Excluir',
-                icon: Icons.delete_outline,
-                color: Colors.redAccent,
-                onTap: () => _deleteBookingAndFreeSiteSlot(bk),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
   }
 
   List<Widget> _buildGridRowsForSingleBarber(
@@ -3317,10 +3290,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: Text(
             isOpen
-                ? (_gridServiceDurationMinutes > 0
-                    ? 'Nenhum horário disponível para serviço de $_gridServiceDurationMinutes min neste dia.'
-                    : 'Nenhum horário livre disponível neste dia.')
-                : 'Expediente fechado neste dia. Ative na aba Horários.',
+                ? 'Nenhum horário livre disponível neste dia.'
+                : 'Expediente fechado neste dia.',
             style: const TextStyle(fontSize: 12, color: Colors.white70),
           ),
         ),
@@ -3336,8 +3307,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       final String slotEndStr = _minutesToTime(endM);
 
       if (type == 'booking') {
-        rows.add(_buildBookedClientCard(
-            item['booking'] as JsonMap, barberName));
+        rows.add(_buildBookedClientCard(item['booking'] as JsonMap, barberName));
         continue;
       }
 
@@ -3349,27 +3319,10 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
             decoration: BoxDecoration(
               color: const Color(0xFF221517),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
             ),
-            child: Row(
-              children: [
-                Text(
-                  '$slotStartStr até $slotEndStr',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.redAccent,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'PAUSA • ${item['reason']}',
-                    style:
-                        const TextStyle(fontSize: 12, color: Colors.white70),
-                  ),
-                ),
-              ],
+            child: Text(
+              '$slotStartStr até $slotEndStr • PAUSA (${item['reason']})',
+              style: const TextStyle(fontSize: 12, color: Colors.redAccent),
             ),
           ),
         );
@@ -3394,97 +3347,72 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
             children: [
               Row(
                 children: [
-                  Text(
-                    '$slotStartStr até $slotEndStr',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
+                  Text('$slotStartStr até $slotEndStr',
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.bold)),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      'LIVRE (${slotDur} min)',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.greenAccent,
-                      ),
-                    ),
+                    child: Text('LIVRE (${slotDur} min)',
+                        style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.greenAccent)),
                   ),
                   TextButton.icon(
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 28),
-                    ),
                     onPressed: () => _openManualEntryDialog(
                       presetDateStr: dateBR,
                       presetTimeStr: slotStartStr,
                       presetBarberName: barberName,
-                      presetServiceId: _gridSelectedServiceId == 'all'
-                          ? (fittingServices.isNotEmpty
-                              ? (fittingServices.first['id'] ?? '').toString()
-                              : null)
-                          : _gridSelectedServiceId,
+                      presetServiceId: fittingServices.isNotEmpty
+                          ? (fittingServices.first['id'] ?? '').toString()
+                          : null,
                     ),
                     icon: const Icon(Icons.add,
                         size: 15, color: Color(0xFFD4AF37)),
-                    label: const Text(
-                      'Agendar',
-                      style:
-                          TextStyle(fontSize: 11, color: Color(0xFFF3D97E)),
-                    ),
+                    label: const Text('Agendar',
+                        style:
+                            TextStyle(fontSize: 11, color: Color(0xFFF3D97E))),
                   ),
                 ],
               ),
-              if (fittingServices.isNotEmpty) ...[
-                const SizedBox(height: 6),
+              if (fittingServices.isNotEmpty)
                 Wrap(
                   spacing: 5,
                   runSpacing: 5,
                   children: fittingServices.map((srv) {
-                    final sId = (srv['id'] ?? '').toString();
-                    final sName = (srv['name'] ?? '').toString();
-                    final sDur = srv['duration'] ?? 40;
                     return InkWell(
                       onTap: () => _openManualEntryDialog(
                         presetDateStr: dateBR,
                         presetTimeStr: slotStartStr,
                         presetBarberName: barberName,
-                        presetServiceId: sId,
+                        presetServiceId: (srv['id'] ?? '').toString(),
                       ),
-                      borderRadius: BorderRadius.circular(6),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 7, vertical: 3),
                         decoration: BoxDecoration(
                           color: const Color(0xFF25231B),
                           borderRadius: BorderRadius.circular(6),
-                          border:
-                              Border.all(color: const Color(0x55D4AF37)),
+                          border: Border.all(color: const Color(0x55D4AF37)),
                         ),
                         child: Text(
-                          '$sName (${sDur}m)',
+                          '${srv['name']} (${srv['duration']}m)',
                           style: const TextStyle(
-                            fontSize: 10,
-                            color: Color(0xFFF3D97E),
-                          ),
+                              fontSize: 10, color: Color(0xFFF3D97E)),
                         ),
                       ),
                     );
                   }).toList(),
                 ),
-              ],
             ],
           ),
         ),
       );
-    }
-
+            }
     return rows;
   }
-      Widget _buildScheduleGridSection() {
+
+  Widget _buildScheduleGridSection() {
     final String expKey = _expedienteKeyForDate(_gridSelectedDate);
     final JsonMap dayExp = _expediente[expKey] ?? {};
     final bool isOpen = dayExp['ativo'] == true;
@@ -3495,10 +3423,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         .map((br) => (br['name'] ?? '').toString().trim())
         .where((n) => n.isNotEmpty)
         .toList();
-
-    if (barberNames.isEmpty) {
-      barberNames.add('Jhonny');
-    }
+    if (barberNames.isEmpty) barberNames.add('Jhonny');
 
     final int safeBarberIdx =
         _selectedBarberTabIdx.clamp(0, barberNames.length - 1);
@@ -3508,7 +3433,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       color: const Color(0xFF141417),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: Color(0x44D4AF37), width: 1),
+        side: const BorderSide(color: Color(0x44D4AF37)),
       ),
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -3523,17 +3448,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   ...List<Widget>.generate(7, (int idx) {
                     final DateTime d = DateTime.now().add(Duration(days: idx));
                     final bool selected = _isSameDay(d, _gridSelectedDate);
-                    final countDay = _bookings.where((bk) {
-                      final st = (bk['status'] ?? 'confirmado')
-                          .toString()
-                          .trim()
-                          .toLowerCase();
-                      if (st == 'cancelado' || st == 'cancelada') return false;
-                      final dt = _parseBookingDate(bk);
-                      return dt != null && _isSameDay(dt, d);
-                    }).length;
                     final String lbl =
-                        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')} • ${_weekdayFullName(d).substring(0, 3)}${countDay > 0 ? ' ($countDay)' : ''}';
+                        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')} • ${_weekdayFullName(d).substring(0, 3)}';
                     return Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
@@ -3541,20 +3457,18 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                         selected: selected,
                         selectedColor: const Color(0xFFD4AF37),
                         labelStyle: TextStyle(
-                          color: selected ? Colors.black : Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
+                            color: selected ? Colors.black : Colors.white,
+                            fontWeight: FontWeight.bold),
                         onSelected: (_) =>
                             setState(() => _gridSelectedDate = d),
                       ),
                     );
                   }),
                   IconButton(
-                    tooltip: 'Escolher outra data',
                     icon: const Icon(Icons.calendar_month,
                         color: Color(0xFFD4AF37)),
                     onPressed: () async {
-                      final DateTime? picked = await showDatePicker(
+                      final picked = await showDatePicker(
                         context: context,
                         initialDate: _gridSelectedDate,
                         firstDate: DateTime(2024),
@@ -3569,141 +3483,38 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
               ),
             ),
             const SizedBox(height: 8),
-            // Filtro de horários livres: "Todos os Serviços" ou um serviço específico da tabela
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
-                children: [
-                  Padding(
+                children: List.generate(barberNames.length, (idx) {
+                  final bName = barberNames[idx];
+                  final isTabActive = idx == safeBarberIdx;
+                  return Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: const Text(
-                        'Todos os Serviços (Livre Real)',
-                        style: TextStyle(fontSize: 10),
+                    child: InkWell(
+                      onTap: () =>
+                          setState(() => _selectedBarberTabIdx = idx),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: isTabActive
+                              ? const Color(0xFFD4AF37)
+                              : const Color(0xFF1A1A20),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          bName,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: isTabActive ? Colors.black : Colors.white,
+                          ),
+                        ),
                       ),
-                      selected: _gridSelectedServiceId == 'all',
-                      selectedColor: const Color(0xFFD4AF37),
-                      labelStyle: TextStyle(
-                        color: _gridSelectedServiceId == 'all'
-                            ? Colors.black
-                            : Colors.white70,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      onSelected: (_) async {
-                        setState(() {
-                          _gridSelectedServiceId = 'all';
-                          _gridServiceDurationMinutes = 0;
-                        });
-                        final prefs = await SharedPreferences.getInstance();
-                        await prefs.setInt(kPrefGridServiceDuration, 0);
-                      },
                     ),
-                  ),
-                  ..._services
-                      .where((s) => s['active'] != false)
-                      .map((srv) {
-                    final srvId = (srv['id'] ?? '').toString();
-                    final srvName = (srv['name'] ?? '').toString();
-                    final srvDur =
-                        int.tryParse('${srv['duration'] ?? 40}') ?? 40;
-                    final isSel = _gridSelectedServiceId == srvId;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: Text(
-                          '$srvName (${srvDur}m)',
-                          style: const TextStyle(fontSize: 10),
-                        ),
-                        selected: isSel,
-                        selectedColor: const Color(0xFFD4AF37),
-                        labelStyle: TextStyle(
-                          color: isSel ? Colors.black : Colors.white70,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        onSelected: (_) async {
-                          setState(() {
-                            _gridSelectedServiceId = srvId;
-                            _gridServiceDurationMinutes = srvDur;
-                          });
-                          final prefs = await SharedPreferences.getInstance();
-                          await prefs.setInt(kPrefGridServiceDuration, srvDur);
-                        },
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Container(
-              decoration: BoxDecoration(
-                color: const Color(0xFF0E0E11),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0x44D4AF37)),
-              ),
-              padding: const EdgeInsets.all(4),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: List.generate(barberNames.length, (idx) {
-                    final bName = barberNames[idx];
-                    final isTabActive = idx == safeBarberIdx;
-                    final countForBarber = _bookings.where((bk) {
-                      final st = (bk['status'] ?? 'confirmado')
-                          .toString()
-                          .trim()
-                          .toLowerCase();
-                      if (st == 'cancelado' || st == 'cancelada') return false;
-                      final dt = _parseBookingDate(bk);
-                      return dt != null &&
-                          _isSameDay(dt, _gridSelectedDate) &&
-                          _sameBarberName(
-                              _extractBookingBarberRaw(bk), bName);
-                    }).length;
-
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InkWell(
-                        onTap: () =>
-                            setState(() => _selectedBarberTabIdx = idx),
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: isTabActive
-                                ? const Color(0xFFD4AF37)
-                                : const Color(0xFF1A1A20),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.content_cut,
-                                size: 14,
-                                color: isTabActive
-                                    ? Colors.black
-                                    : const Color(0xFFD4AF37),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                '$bName ($countForBarber)',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: isTabActive
-                                      ? Colors.black
-                                      : Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                ),
+                  );
+                }),
               ),
             ),
             const Divider(color: Colors.white12, height: 18),
@@ -3724,25 +3535,17 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   onPressed: () => _openManualEntryDialog(
                     presetDateStr: dateBR,
                     presetBarberName: activeBarberName,
-                    presetServiceId: _gridSelectedServiceId == 'all'
-                        ? null
-                        : _gridSelectedServiceId,
                   ),
                   icon: const Icon(Icons.add_circle_outline,
                       size: 16, color: Color(0xFFD4AF37)),
-                  label: const Text(
-                    '+ Encaixe',
-                    style: TextStyle(fontSize: 11, color: Color(0xFFF3D97E)),
-                  ),
+                  label: const Text('+ Encaixe',
+                      style:
+                          TextStyle(fontSize: 11, color: Color(0xFFF3D97E))),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
             ..._buildGridRowsForSingleBarber(
-              _gridSelectedDate,
-              activeBarberName,
-              isOpen,
-            ),
+                _gridSelectedDate, activeBarberName, isOpen),
           ],
         ),
       ),
@@ -3757,11 +3560,10 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-          color: Colors.black38,
+                      color: Colors.black38,
           borderRadius: BorderRadius.circular(6),
           border: Border.all(color: color.withValues(alpha: 0.45)),
         ),
@@ -3770,20 +3572,16 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           children: [
             Icon(icon, size: 13, color: color),
             const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                color: color,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 11, color: color, fontWeight: FontWeight.w600)),
           ],
         ),
       ),
     );
   }
-      Future<void> _openEditBookingDialog(JsonMap b) async {
+
+  Future<void> _openEditBookingDialog(JsonMap b) async {
     final nameCtrl =
         TextEditingController(text: _extractBookingClientName(b));
     final phoneCtrl =
@@ -3796,766 +3594,332 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         text: _extractBookingTimeRaw(b).isNotEmpty
             ? _extractBookingTimeRaw(b)
             : '09:00');
-
     String selectedBarber = _extractBookingBarberRaw(b);
-
     final options = _allowedCatalogOptions(
-      clientName: nameCtrl.text,
-      clientPhone: phoneCtrl.text,
-    );
-
-    String currentSrvName = _buildServiceSummary(b);
-    JsonMap selectedService = options.firstWhere(
-      (opt) =>
-          _normalizeNameShared(opt['name'].toString()) ==
-          _normalizeNameShared(currentSrvName),
-      orElse: () => options.first,
-    );
+        clientName: nameCtrl.text, clientPhone: phoneCtrl.text);
+    JsonMap selectedService = options.first;
 
     await showDialog(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            final dynamicOptions = _allowedCatalogOptions(
-              clientName: nameCtrl.text,
-              clientPhone: phoneCtrl.text,
-            );
-            if (!dynamicOptions
-                .any((o) => o['name'] == selectedService['name'])) {
-              selectedService = dynamicOptions.first;
-            }
-            final member = _findPlanMember(
-              clientName: nameCtrl.text,
-              clientPhone: phoneCtrl.text,
-            );
-            final bool hasValidPlan =
-                member != null && _isPlanMemberValid(member);
-            final bool hasExpiredPlan =
-                member != null && !_isPlanMemberValid(member);
-
-            return AlertDialog(
-              backgroundColor: const Color(0xFF141417),
-              title: const Text(
-                'Editar Horário / Trocar Serviço',
-                style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16),
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (hasValidPlan)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.green.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.greenAccent),
-                        ),
-                        child: Text(
-                          'PLANO ATIVO (vence em ${member['expiresAt']}): Avulso bloqueado; direcionado somente ao plano.',
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.greenAccent),
-                        ),
-                      ),
-                    if (hasExpiredPlan)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.orangeAccent),
-                        ),
-                        child: Text(
-                          'PLANO VENCIDO (${member['expiresAt']}): Liberado para escolher preços avulsos.',
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.orangeAccent),
-                        ),
-                      ),
-                    TextField(
-                      controller: nameCtrl,
-                      onChanged: (_) => setModalState(() {}),
-                      decoration:
-                          const InputDecoration(labelText: 'Nome do Cliente'),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: phoneCtrl,
-                      onChanged: (_) => setModalState(() {}),
-                      keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(
-                          labelText: 'WhatsApp / Telefone'),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: dateCtrl,
-                            decoration: const InputDecoration(
-                                labelText: 'Data (DD/MM/AAAA)'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: timeCtrl,
-                            decoration: const InputDecoration(
-                                labelText: 'Hora Início (HH:MM)'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Trocar Serviço / Plano Disponível:',
-                      style: TextStyle(fontSize: 12, color: Color(0xFFF3D97E)),
-                    ),
-                    const SizedBox(height: 4),
-                    DropdownButtonFormField<String>(
-                      value: selectedService['name'].toString(),
-                      isExpanded: true,
-                      dropdownColor: const Color(0xFF1D1D22),
-                      items: dynamicOptions.map((opt) {
-                        final p = (opt['price'] as double).toStringAsFixed(2);
-                        final dur = opt['duration'];
-                        return DropdownMenuItem<String>(
-                          value: opt['name'].toString(),
-                          child: Text(
-                            '${opt['name']} • R\$ $p (${dur}m)',
-                            style: const TextStyle(fontSize: 12),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        );
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val == null) return;
-                        setModalState(() {
-                          selectedService = dynamicOptions
-                              .firstWhere((o) => o['name'].toString() == val);
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Barbeiro:',
-                      style: TextStyle(fontSize: 12, color: Color(0xFFF3D97E)),
-                    ),
-                    DropdownButtonFormField<String>(
-                      value: _barbers.any((br) => _sameBarberName(
-                              br['name']?.toString(), selectedBarber))
-                          ? _barbers
-                              .firstWhere((br) => _sameBarberName(
-                                  br['name']?.toString(),
-                                  selectedBarber))['name']
-                              .toString()
-                          : (_barbers.isNotEmpty
-                              ? _barbers.first['name'].toString()
-                              : 'Jhonny'),
-                      dropdownColor: const Color(0xFF1D1D22),
-                      items: _barbers.map((br) {
-                        final bn = br['name'].toString();
-                        return DropdownMenuItem<String>(
-                          value: bn,
-                          child: Text(bn, style: const TextStyle(fontSize: 13)),
-                        );
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setModalState(() => selectedBarber = val);
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancelar'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFD4AF37),
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: () async {
-                    final normDate = _normalizeDateShared(dateCtrl.text);
-                    final normTime = _normalizeTimeShared(timeCtrl.text);
-                    final parsedDt = _parseDateString(normDate);
-                    final startM = _timeToMinutes(normTime) ?? 0;
-                    final durM =
-                        int.tryParse('${selectedService['duration'] ?? 40}') ??
-                            40;
-
-                    if (parsedDt != null &&
-                        _hasBookingConflict(
-                          day: parsedDt,
-                          startMin: startM,
-                          durationMin: durM,
-                          barberName: selectedBarber,
-                          ignoreBookingKey: (b['firebaseKey'] ?? '').toString(),
-                        )) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          backgroundColor: Colors.redAccent,
-                          content: Text(
-                            'Horário $normTime já está ocupado para $selectedBarber!',
-                          ),
-                        ),
-                      );
-                      return;
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          backgroundColor: const Color(0xFF141417),
+          title: const Text('Editar Horário / Serviço',
+              style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: 'Cliente')),
+                TextField(
+                    controller: phoneCtrl,
+                    decoration: const InputDecoration(labelText: 'WhatsApp')),
+                TextField(
+                    controller: dateCtrl,
+                    decoration: const InputDecoration(labelText: 'Data')),
+                TextField(
+                    controller: timeCtrl,
+                    decoration: const InputDecoration(labelText: 'Hora')),
+                DropdownButtonFormField<String>(
+                  value: selectedService['name'].toString(),
+                  isExpanded: true,
+                  items: options
+                      .map((opt) => DropdownMenuItem(
+                            value: opt['name'].toString(),
+                            child: Text(
+                                '${opt['name']} • R\$ ${(opt['price'] as double).toStringAsFixed(2)}'),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setModalState(() => selectedService = options
+                          .firstWhere((o) => o['name'].toString() == val));
                     }
-
-                    final endTimeStr = _minutesToTime(startM + durM);
-
-                    final updatedPatch = {
-                      'clientName': nameCtrl.text.trim(),
-                      'clientPhone': _normalizePhone(phoneCtrl.text),
-                      'phone': _normalizePhone(phoneCtrl.text),
-                      'dateLabel': normDate,
-                      'date': normDate,
-                      'time': normTime,
-                      'endTime': endTimeStr,
-                      'barberName': selectedBarber,
-                      'serviceName': selectedService['name'],
-                      'price': selectedService['price'],
-                      'total': selectedService['price'],
-                      'duration': durM,
-                      'items': [
-                        {
-                          'id': selectedService['id'] ?? '',
-                          'name': selectedService['name'],
-                          'price': selectedService['price'],
-                          'duration': durM,
-                          'isPlan': selectedService['isPlan'] == true,
-                          'sessionsPerMonth':
-                              selectedService['sessionsPerMonth'] ?? 1,
-                        }
-                      ],
-                      'updatedAt': DateTime.now().toIso8601String(),
-                    };
-
-                    await _patchBookingKeys(
-                        _allKeysForBooking(b), updatedPatch);
-                    await _upsertClientFromBooking(
-                      name: nameCtrl.text.trim(),
-                      phone: phoneCtrl.text,
-                      bookingDate: normDate,
-                      bookingTime: normTime,
-                      incrementCount: false,
-                    );
-                    await _fetchBookings(silent: true);
-                    if (ctx.mounted) Navigator.pop(ctx);
                   },
-                  child: const Text('Salvar Alterações'),
+                ),
+                DropdownButtonFormField<String>(
+                  value: _barbers.any((br) =>
+                          _sameBarberName(br['name']?.toString(), selectedBarber))
+                      ? _barbers
+                          .firstWhere((br) => _sameBarberName(
+                              br['name']?.toString(), selectedBarber))['name']
+                          .toString()
+                      : _barbers.first['name'].toString(),
+                  items: _barbers
+                      .map((br) => DropdownMenuItem(
+                            value: br['name'].toString(),
+                            child: Text(br['name'].toString()),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => selectedBarber = val);
+                  },
                 ),
               ],
-            );
-          },
-        );
-      },
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: () async {
+                final normDate = _normalizeDateShared(dateCtrl.text);
+                final normTime = _normalizeTimeShared(timeCtrl.text);
+                final startM = _timeToMinutes(normTime) ?? 0;
+                final durM =
+                    int.tryParse('${selectedService['duration'] ?? 40}') ?? 40;
+                final parsedDt = _parseDateString(normDate);
+                if (parsedDt != null &&
+                    _hasBookingConflict(
+                      day: parsedDt,
+                      startMin: startM,
+                      durationMin: durM,
+                      barberName: selectedBarber,
+                      ignoreBookingKey: (b['firebaseKey'] ?? '').toString(),
+                    )) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        backgroundColor: Colors.redAccent,
+                        content: Text('Horário ocupado para este barbeiro!')),
+                  );
+                  return;
+                }
+                await _patchBookingKeys(_allKeysForBooking(b), {
+                  'clientName': nameCtrl.text.trim(),
+                  'clientPhone': _normalizePhone(phoneCtrl.text),
+                  'dateLabel': normDate,
+                  'date': normDate,
+                  'time': normTime,
+                  'barberName': selectedBarber,
+                  'serviceName': selectedService['name'],
+                  'price': selectedService['price'],
+                  'total': selectedService['price'],
+                  'duration': durM,
+                  'items': [selectedService],
+                });
+                await _fetchBookings(silent: true);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Salvar'),
+            ),
+          ],
+        ),
+      ),
     );
-      }
-      Future<void> _openManualEntryDialog({
+  }
+
+  Future<void> _openManualEntryDialog({
     String? presetDateStr,
     String? presetTimeStr,
     String? presetBarberName,
     String? presetServiceId,
   }) async {
     final nameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
+          final phoneCtrl = TextEditingController();
     final dateCtrl = TextEditingController(
         text: presetDateStr ?? _formatDateBR(_gridSelectedDate));
     final timeCtrl = TextEditingController(text: presetTimeStr ?? '09:00');
-
-    String selectedBarber = presetBarberName ??
-        (_barbers.isNotEmpty ? _barbers.first['name'].toString() : 'Jhonny');
-    bool markAsCompletedNow = false;
-
-    final initialOptions = _allowedCatalogOptions();
-    JsonMap selectedService = initialOptions.firstWhere(
+    String selectedBarber = presetBarberName ?? _barbers.first['name'].toString();
+    bool markDone = false;
+    final options = _allowedCatalogOptions();
+    JsonMap selectedService = options.firstWhere(
       (o) => (o['id'] ?? '').toString() == (presetServiceId ?? ''),
-      orElse: () => initialOptions.first,
+      orElse: () => options.first,
     );
 
     await showDialog(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            final qName = _normalizeNameShared(nameCtrl.text);
-            final qPhone = _normalizePhone(phoneCtrl.text);
-            final List<JsonMap> matchingClients = (qName.length >= 2 ||
-                    qPhone.length >= 4)
-                ? _clients.where((c) {
-                    final cn =
-                        _normalizeNameShared((c['name'] ?? '').toString());
-                    final cp = _normalizePhone((c['phone'] ?? '').toString());
-                    return (qName.length >= 2 && cn.contains(qName)) ||
-                        (qPhone.length >= 4 && cp.contains(qPhone));
-                  }).take(4).toList()
-                : [];
-
-            final dynamicOptions = _allowedCatalogOptions(
-              clientName: nameCtrl.text,
-              clientPhone: phoneCtrl.text,
-            );
-            if (!dynamicOptions
-                .any((o) => o['name'] == selectedService['name'])) {
-              selectedService = dynamicOptions.first;
-            }
-            final member = _findPlanMember(
-              clientName: nameCtrl.text,
-              clientPhone: phoneCtrl.text,
-            );
-            final bool hasValidPlan =
-                member != null && _isPlanMemberValid(member);
-            final bool hasExpiredPlan =
-                member != null && !_isPlanMemberValid(member);
-
-            final int startM =
-                _timeToMinutes(_normalizeTimeShared(timeCtrl.text)) ?? 540;
-            final int durM =
-                int.tryParse('${selectedService['duration'] ?? 40}') ?? 40;
-            final String previewEndStr = _minutesToTime(startM + durM);
-
-            return AlertDialog(
-              backgroundColor: const Color(0xFF141417),
-              title: const Text(
-                'Agendar / Encaixar Cliente',
-                style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16),
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (hasValidPlan)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.green.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.greenAccent),
-                        ),
-                        child: Text(
-                          'Cliente do Plano (válido até ${member['expiresAt']}): direcionado exclusivamente ao plano.',
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.greenAccent),
-                        ),
-                      ),
-                    if (hasExpiredPlan)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.orangeAccent),
-                        ),
-                        child: Text(
-                          'Plano vencido em ${member['expiresAt']}: opções avulsas liberadas.',
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.orangeAccent),
-                        ),
-                      ),
-                    TextField(
-                      controller: nameCtrl,
-                      onChanged: (_) => setModalState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'Nome do Cliente (busca automática)',
-                      ),
-                    ),
-                    if (matchingClients.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1C1C22),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0x55D4AF37)),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Clientes salvos (toque para preencher):',
-                              style: TextStyle(
-                                  fontSize: 10, color: Color(0xFFF3D97E)),
-                            ),
-                            ...matchingClients.map((mc) {
-                              final mcName = (mc['name'] ?? '').toString();
-                              final mcPhone = (mc['phone'] ?? '').toString();
-                              return InkWell(
-                                onTap: () {
-                                  setModalState(() {
-                                    nameCtrl.text = mcName;
-                                    phoneCtrl.text = mcPhone;
-                                  });
-                                },
-                                child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 4),
-                                  child: Text(
-                                    '• $mcName ($mcPhone)',
-                                    style: const TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.greenAccent),
-                                  ),
-                                ),
-                              );
-                            }),
-                          ],
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: phoneCtrl,
-                      onChanged: (_) => setModalState(() {}),
-                      keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(
-                          labelText: 'WhatsApp (DDD + Número)'),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: dateCtrl,
-                            decoration: const InputDecoration(
-                                labelText: 'Data (DD/MM/AAAA)'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: timeCtrl,
-                            onChanged: (_) => setModalState(() {}),
-                            decoration: const InputDecoration(
-                                labelText: 'Hora Início (HH:MM)'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Faixa do atendimento: ${_normalizeTimeShared(timeCtrl.text)} até $previewEndStr ($durM min)',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFFF3D97E),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Serviço / Plano:',
-                      style: TextStyle(fontSize: 12, color: Color(0xFFF3D97E)),
-                    ),
-                    DropdownButtonFormField<String>(
-                      value: selectedService['name'].toString(),
-                      isExpanded: true,
-                      dropdownColor: const Color(0xFF1D1D22),
-                      items: dynamicOptions.map((opt) {
-                        final p = (opt['price'] as double).toStringAsFixed(2);
-                        final d = opt['duration'] ?? 40;
-                        return DropdownMenuItem<String>(
-                          value: opt['name'].toString(),
-                          child: Text(
-                            '${opt['name']} • R\$ $p (${d}m)',
-                            style: const TextStyle(fontSize: 12),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        );
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val == null) return;
-                        setModalState(() {
-                          selectedService = dynamicOptions
-                              .firstWhere((o) => o['name'].toString() == val);
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Barbeiro:',
-                      style: TextStyle(fontSize: 12, color: Color(0xFFF3D97E)),
-                    ),
-                    DropdownButtonFormField<String>(
-                      value: _barbers.any((b) => _sameBarberName(
-                              b['name']?.toString(), selectedBarber))
-                          ? _barbers
-                              .firstWhere((b) => _sameBarberName(
-                                  b['name']?.toString(),
-                                  selectedBarber))['name']
-                              .toString()
-                          : (_barbers.isNotEmpty
-                              ? _barbers.first['name'].toString()
-                              : 'Jhonny'),
-                      dropdownColor: const Color(0xFF1D1D22),
-                      items: _barbers.map((br) {
-                        final bn = br['name'].toString();
-                        return DropdownMenuItem<String>(
-                          value: bn,
-                          child: Text(bn, style: const TextStyle(fontSize: 13)),
-                        );
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setModalState(() => selectedBarber = val);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text(
-                        'Já contabilizar como CONCLUÍDO agora',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      value: markAsCompletedNow,
-                      activeColor: const Color(0xFFD4AF37),
-                      onChanged: (v) =>
-                          setModalState(() => markAsCompletedNow = v ?? false),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancelar'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFD4AF37),
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: () async {
-                    final clientName = nameCtrl.text.trim().isEmpty
-                        ? 'Cliente Avulso'
-                        : nameCtrl.text.trim();
-                    final normPhone = _normalizePhone(phoneCtrl.text);
-                    final normDate = _normalizeDateShared(dateCtrl.text);
-                    final normTime = _normalizeTimeShared(timeCtrl.text);
-                    final parsedDt = _parseDateString(normDate);
-
-                    if (parsedDt != null &&
-                        _hasBookingConflict(
-                          day: parsedDt,
-                          startMin: startM,
-                          durationMin: durM,
-                          barberName: selectedBarber,
-                        )) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          backgroundColor: Colors.redAccent,
-                          content: Text(
-                            'Horário $normTime já está ocupado para $selectedBarber! Escolha outro horário.',
-                          ),
-                        ),
-                      );
-                      return;
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          backgroundColor: const Color(0xFF141417),
+          title: const Text('Novo Agendamento',
+              style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: 'Cliente')),
+                TextField(
+                    controller: phoneCtrl,
+                    decoration: const InputDecoration(labelText: 'WhatsApp')),
+                TextField(
+                    controller: dateCtrl,
+                    decoration: const InputDecoration(labelText: 'Data')),
+                TextField(
+                    controller: timeCtrl,
+                    decoration: const InputDecoration(labelText: 'Hora')),
+                DropdownButtonFormField<String>(
+                  value: selectedService['name'].toString(),
+                  isExpanded: true,
+                  items: options
+                      .map((opt) => DropdownMenuItem(
+                            value: opt['name'].toString(),
+                            child: Text(
+                                '${opt['name']} • R\$ ${(opt['price'] as double).toStringAsFixed(2)}'),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setModalState(() => selectedService = options
+                          .firstWhere((o) => o['name'].toString() == val));
                     }
-
-                    final deterministicId =
-                        'bk_${normDate.replaceAll('/', '')}_${normTime.replaceAll(':', '')}_${_canonicalBarberKeyShared(selectedBarber)}_${normPhone.isNotEmpty ? normPhone : _normalizeNameShared(clientName).replaceAll(' ', '_')}';
-
-                    final JsonMap payload = {
-                      'firebaseKey': deterministicId,
-                      'bookingId': deterministicId,
-                      'clientName': clientName,
-                      'clientPhone': normPhone,
-                      'phone': normPhone,
-                      'dateLabel': normDate,
-                      'date': normDate,
-                      'time': normTime,
-                      'endTime': previewEndStr,
-                      'barberName': selectedBarber,
-                      'serviceName': selectedService['name'],
-                      'price': selectedService['price'],
-                      'total': selectedService['price'],
-                      'duration': durM,
-                      'status':
-                          markAsCompletedNow ? 'concluído' : 'confirmado',
-                      'attended': markAsCompletedNow,
-                      'source': 'app_gestao',
-                      'items': [
-                        {
-                          'id': selectedService['id'] ?? '',
-                          'name': selectedService['name'],
-                          'price': selectedService['price'],
-                          'duration': durM,
-                          'isPlan': selectedService['isPlan'] == true,
-                          'sessionsPerMonth':
-                              selectedService['sessionsPerMonth'] ?? 1,
-                        }
-                      ],
-                      'createdAt': DateTime.now().toIso8601String(),
-                      'updatedAt': DateTime.now().toIso8601String(),
-                    };
-
-                    if (mounted) {
-                      setState(() {
-                        if (parsedDt != null) {
-                          _gridSelectedDate = parsedDt;
-                        }
-                        final bIdx = _barbers.indexWhere((br) =>
-                            _sameBarberName(
-                                br['name']?.toString(), selectedBarber));
-                        if (bIdx >= 0) {
-                          _selectedBarberTabIdx = bIdx;
-                        }
-                        _bookings.removeWhere((item) =>
-                            _bookingDedupeKey(
-                                item, (item['firebaseKey'] ?? '').toString()) ==
-                            _bookingDedupeKey(payload, deterministicId));
-                        _bookings.add(payload);
-                      });
-                    }
-
-                    await http.put(
-                      Uri.parse(
-                          '$kFirebaseDbUrl/bookings/$deterministicId.json'),
-                      headers: {'Content-Type': 'application/json'},
-                      body: jsonEncode(payload),
-                    );
-
-                    await _upsertClientFromBooking(
-                      name: clientName,
-                      phone: normPhone,
-                      bookingDate: normDate,
-                      bookingTime: normTime,
-                      incrementCount: true,
-                    );
-
-                    await _publishAllConfigToSite();
-                    await _fetchBookings(silent: true);
-                    if (ctx.mounted) Navigator.pop(ctx);
                   },
-                  child: const Text('Confirmar na Grade'),
+                ),
+                DropdownButtonFormField<String>(
+                  value: _barbers.any((br) =>
+                          _sameBarberName(br['name']?.toString(), selectedBarber))
+                      ? _barbers
+                          .firstWhere((br) => _sameBarberName(
+                              br['name']?.toString(), selectedBarber))['name']
+                          .toString()
+                      : _barbers.first['name'].toString(),
+                  items: _barbers
+                      .map((br) => DropdownMenuItem(
+                            value: br['name'].toString(),
+                            child: Text(br['name'].toString()),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => selectedBarber = val);
+                  },
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Concluído agora',
+                      style: TextStyle(fontSize: 12)),
+                  value: markDone,
+                  onChanged: (v) => setModalState(() => markDone = v ?? false),
                 ),
               ],
-            );
-          },
-        );
-      },
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: () async {
+                final clientName = nameCtrl.text.trim().isEmpty
+                    ? 'Cliente Avulso'
+                    : nameCtrl.text.trim();
+                final normPhone = _normalizePhone(phoneCtrl.text);
+                final normDate = _normalizeDateShared(dateCtrl.text);
+                final normTime = _normalizeTimeShared(timeCtrl.text);
+                final startM = _timeToMinutes(normTime) ?? 0;
+                final durM =
+                    int.tryParse('${selectedService['duration'] ?? 40}') ?? 40;
+                final parsedDt = _parseDateString(normDate);
+
+                if (parsedDt != null &&
+                    _hasBookingConflict(
+                      day: parsedDt,
+                      startMin: startM,
+                      durationMin: durM,
+                      barberName: selectedBarber,
+                    )) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        backgroundColor: Colors.redAccent,
+                        content: Text('Horário ocupado para este barbeiro!')),
+                  );
+                  return;
+                }
+
+                final id =
+                    'bk_${normDate.replaceAll('/', '')}_${normTime.replaceAll(':', '')}_${_canonicalBarberKeyShared(selectedBarber)}';
+                final payload = {
+                  'firebaseKey': id,
+                  'bookingId': id,
+                  'clientName': clientName,
+                  'clientPhone': normPhone,
+                  'phone': normPhone,
+                  'dateLabel': normDate,
+                  'date': normDate,
+                  'time': normTime,
+                  'endTime': _minutesToTime(startM + durM),
+                  'barberName': selectedBarber,
+                  'serviceName': selectedService['name'],
+                  'price': selectedService['price'],
+                  'total': selectedService['price'],
+                  'duration': durM,
+                  'status': markDone ? 'concluído' : 'confirmado',
+                  'items': [selectedService],
+                };
+                await http.put(
+                  Uri.parse('$kFirebaseDbUrl/bookings/$id.json'),
+                  headers: {'Content-Type': 'application/json'},
+                  body: jsonEncode(payload),
+                );
+                await _publishAllConfigToSite();
+                await _fetchBookings(silent: true);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Confirmar'),
+            ),
+          ],
+        ),
+      ),
     );
-      }
-      Widget _buildCatalogTab() {
+  }
+
+  Widget _buildCatalogTab() {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
         _buildHeaderBanner(),
-        Row(
+                  Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'SERVIÇOS AVULSOS (DURAÇÃO DEFINE HORÁRIOS)',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Color(0xFFF3D97E),
-                fontSize: 12,
-              ),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFD4AF37),
-                foregroundColor: Colors.black,
-              ),
+            const Text('SERVIÇOS AVULSOS',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFF3D97E),
+                    fontSize: 12)),
+            ElevatedButton(
               onPressed: () => _openCatalogItemDialog(isPlan: false),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Novo Serviço'),
+              child: const Text('+ Serviço'),
             ),
           ],
         ),
-        const SizedBox(height: 8),
         ..._services.map((s) => _buildCatalogItemCard(s, isPlan: false)),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'PLANOS MENSAIS (REFLETE NO SITE)',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Color(0xFFF3D97E),
-                fontSize: 12,
-              ),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFD4AF37),
-                foregroundColor: Colors.black,
-              ),
+            const Text('PLANOS MENSAIS',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFF3D97E),
+                    fontSize: 12)),
+            ElevatedButton(
               onPressed: () => _openCatalogItemDialog(isPlan: true),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Novo Plano'),
+              child: const Text('+ Plano'),
             ),
           ],
         ),
-        const SizedBox(height: 8),
         ..._plans.map((p) => _buildCatalogItemCard(p, isPlan: true)),
       ],
     );
   }
 
   Widget _buildCatalogItemCard(JsonMap item, {required bool isPlan}) {
-    final price = double.tryParse('${item['price'] ?? 0}') ?? 0.0;
-    final dur = item['duration'] ?? 40;
-    final active = item['active'] != false;
-
+    final price = _parseMoneyValueShared(item['price']);
     return Card(
       color: const Color(0xFF141417),
-      margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
-        title: Text(
-          (item['name'] ?? '').toString(),
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: active ? const Color(0xFFF3D97E) : Colors.white38,
-            fontSize: 13,
-          ),
-        ),
+        title: Text((item['name'] ?? '').toString(),
+            style: const TextStyle(color: Color(0xFFF3D97E), fontSize: 13)),
         subtitle: Text(
-          'R\$ ${price.toStringAsFixed(2)} • Duração: ${dur} min${isPlan ? ' • ${item['sessionsPerMonth'] ?? 4}x/mês' : ''}',
-          style: const TextStyle(fontSize: 12),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              icon: const Icon(Icons.edit, color: Color(0xFFD4AF37), size: 20),
-              onPressed: () =>
-                  _openCatalogItemDialog(existing: item, isPlan: isPlan),
-            ),
-            IconButton(
-              icon: const Icon(Icons.delete_outline,
-                  color: Colors.redAccent, size: 20),
-              onPressed: () async {
-                final node = isPlan ? 'plans' : 'services';
-                final id = (item['id'] ?? '').toString();
-                if (id.isNotEmpty) {
-                  await http
-                      .delete(Uri.parse('$kFirebaseDbUrl/$node/$id.json'));
-                }
-                if (mounted) {
-                  setState(() {
-                    if (isPlan) {
-                      _plans.removeWhere((e) => e['id'] == id);
-                    } else {
-                      _services.removeWhere((e) => e['id'] == id);
-                    }
-                  });
-                }
-                await _publishAllConfigToSite(showFeedback: true);
-              },
-            ),
-          ],
+            'R\$ ${price.toStringAsFixed(2)} • ${item['duration'] ?? 40} min'),
+        trailing: IconButton(
+          icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
+          onPressed: () =>
+              _openCatalogItemDialog(existing: item, isPlan: isPlan),
         ),
       ),
     );
@@ -4567,414 +3931,131 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   }) async {
     final nameCtrl =
         TextEditingController(text: (existing?['name'] ?? '').toString());
-    final catCtrl = TextEditingController(
-        text: (existing?['category'] ?? (isPlan ? 'Planos Mensais' : 'Cortes'))
-            .toString());
-    final priceCtrl = TextEditingController(
-        text: (existing?['price'] ?? (isPlan ? '110.0' : '40.0')).toString());
-    final durCtrl = TextEditingController(
-        text: (existing?['duration'] ?? '40').toString());
-    final sessCtrl = TextEditingController(
-        text: (existing?['sessionsPerMonth'] ?? (isPlan ? '4' : '1'))
-            .toString());
-    bool isActive = existing?['active'] != false;
-
-    await showDialog(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return AlertDialog(
-              backgroundColor: const Color(0xFF141417),
-              title: Text(
-                existing == null
-                    ? (isPlan ? 'Novo Plano Mensal' : 'Novo Serviço')
-                    : 'Editar ${isPlan ? 'Plano' : 'Serviço'}',
-                style: const TextStyle(color: Color(0xFFF3D97E), fontSize: 16),
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(labelText: 'Nome'),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: catCtrl,
-                      decoration: const InputDecoration(labelText: 'Categoria'),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: priceCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration:
-                                const InputDecoration(labelText: 'Preço (R\$)'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: durCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                                labelText: 'Duração (min)'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (isPlan) ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: sessCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                            labelText: 'Atendimentos por mês'),
-                      ),
-                    ],
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Visível no App e no Site',
-                          style: TextStyle(fontSize: 13)),
-                      value: isActive,
-                      activeColor: const Color(0xFFD4AF37),
-                      onChanged: (v) => setModalState(() => isActive = v),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancelar'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFD4AF37),
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: () async {
-                    final node = isPlan ? 'plans' : 'services';
-                    final id = (existing?['id'] ??
-                            '${isPlan ? 'pln' : 'srv'}_${DateTime.now().millisecondsSinceEpoch}')
-                        .toString();
-
-                    final payload = {
-                      'id': id,
-                      'name': nameCtrl.text.trim(),
-                      'category': catCtrl.text.trim(),
-                      'price': double.tryParse(
-                              priceCtrl.text.replaceAll(',', '.')) ??
-                          0.0,
-                      'duration': int.tryParse(durCtrl.text.trim()) ?? 40,
-                      'isPlan': isPlan,
-                      'sessionsPerMonth': isPlan
-                          ? (int.tryParse(sessCtrl.text.trim()) ?? 4)
-                          : 1,
-                      'active': isActive,
-                      'updatedAt': DateTime.now().toIso8601String(),
-                    };
-
-                    await http.put(
-                      Uri.parse('$kFirebaseDbUrl/$node/$id.json'),
-                      headers: {'Content-Type': 'application/json'},
-                      body: jsonEncode(payload),
-                    );
-
-                    if (mounted) {
-                      setState(() {
-                        final targetList = isPlan ? _plans : _services;
-                        final idx =
-                            targetList.indexWhere((e) => e['id'] == id);
-                        if (idx >= 0) {
-                          targetList[idx] = payload;
-                        } else {
-                          targetList.add(payload);
-                        }
-                      });
-                    }
-
-                    await _publishAllConfigToSite(showFeedback: true);
-                    if (ctx.mounted) Navigator.pop(ctx);
-                  },
-                  child: const Text('Guardar e Sincronizar Site'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildExpedienteTab() {
-    const orderedKeys = ['1', '2', '3', '4', '5', '6', '0'];
-
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _buildHeaderBanner(),
-        Card(
-          color: const Color(0xFF141417),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Text(
-                  'MODO DA GRADE DE HORÁRIOS: JANELA LIVRE REAL POR SERVIÇO',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFF3D97E),
-                    fontSize: 12,
-                  ),
-                ),
-                SizedBox(height: 6),
-                Text(
-                  'Os intervalos livres mostram exatamente o tempo livre entre os atendimentos e exibem automaticamente quais serviços da tabela cabem naquele espaço.',
-                  style: TextStyle(fontSize: 11, color: Colors.white70),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        ...orderedKeys.map((dayKey) {
-          final info = _expediente[dayKey] ?? {};
-          final bool ativo = info['ativo'] == true;
-          final bool t2Ativo = info['t2Ativo'] == true;
-
-          return Card(
-            color: const Color(0xFF141417),
-            margin: const EdgeInsets.only(bottom: 8),
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Checkbox(
-                        value: ativo,
-                        activeColor: const Color(0xFFD4AF37),
-                        onChanged: (v) {
-                          setState(() {
-                            _expediente[dayKey]!['ativo'] = v ?? false;
-                          });
-                        },
-                      ),
-                      Text(
-                        (info['name'] ?? '').toString(),
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                          color: Color(0xFFF3D97E),
-                        ),
-                      ),
-                      const Spacer(),
-                      if (ativo)
-                        TextButton(
-                          onPressed: () {
-                            setState(() {
-                              _expediente[dayKey]!['t2Ativo'] = !t2Ativo;
-                            });
-                          },
-                          child: Text(
-                            t2Ativo ? 'Remover Turno 2' : '+ Adicionar Turno 2',
-                            style: const TextStyle(
-                                fontSize: 11, color: Colors.orangeAccent),
-                          ),
-                        ),
-                    ],
-                  ),
-                  if (ativo) ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _expControllers['${dayKey}_t1Ini'],
-                            decoration:
-                                const InputDecoration(labelText: 'Início 1'),
-                            onChanged: (v) => _expediente[dayKey]!['t1Inicio'] =
-                                _normalizeTimeShared(v),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: _expControllers['${dayKey}_t1Fim'],
-                            decoration:
-                                const InputDecoration(labelText: 'Fim 1'),
-                            onChanged: (v) => _expediente[dayKey]!['t1Fim'] =
-                                _normalizeTimeShared(v),
-                          ),
-                        ),
-                        if (t2Ativo) ...[
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextField(
-                              controller: _expControllers['${dayKey}_t2Ini'],
-                              decoration:
-                                  const InputDecoration(labelText: 'Início 2'),
-                              onChanged: (v) => _expediente[dayKey]!['t2Inicio'] =
-                                  _normalizeTimeShared(v),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: _expControllers['${dayKey}_t2Fim'],
-                              decoration:
-                                  const InputDecoration(labelText: 'Fim 2'),
-                              onChanged: (v) => _expediente[dayKey]!['t2Fim'] =
-                                  _normalizeTimeShared(v),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        }),
-        const SizedBox(height: 8),
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFFD4AF37),
-            foregroundColor: Colors.black,
-            minimumSize: const Size.fromHeight(46),
-          ),
-          onPressed: _saveExpedienteAndSync,
-          icon: const Icon(Icons.save),
-          label: const Text(
-            'SALVAR EXPEDIENTE E REFLETIR NO SITE',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-        ),
-        const SizedBox(height: 18),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              'PAUSAS / BLOQUEIOS DE HORÁRIO',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Color(0xFFF3D97E),
-                fontSize: 12,
-              ),
-            ),
-            TextButton.icon(
-              onPressed: _openAddPauseDialog,
-              icon: const Icon(Icons.block, size: 16, color: Colors.redAccent),
-              label: const Text('Nova Pausa'),
-            ),
-          ],
-        ),
-        ..._pauses.asMap().entries.map((entry) {
-          final idx = entry.key;
-          final p = entry.value;
-          return Card(
-            color: const Color(0xFF141417),
-            child: ListTile(
-              dense: true,
-              title: Text(
-                '${(p['date'] ?? '').toString().isEmpty ? 'Todos os dias' : p['date']} • ${p['start']} às ${p['end']}',
-                style: const TextStyle(color: Colors.redAccent),
-              ),
-              subtitle: Text('${p['reason'] ?? 'Pausa'}'),
-              trailing: IconButton(
-                icon: const Icon(Icons.delete_outline, color: Colors.white60),
-                onPressed: () async {
-                  setState(() => _pauses.removeAt(idx));
-                  await _savePausesAndSync();
-                },
-              ),
-            ),
-          );
-        }),
-      ],
-    );
-  }
-
-  Future<void> _openAddPauseDialog() async {
-    final dateCtrl = TextEditingController();
-    final startCtrl = TextEditingController(text: '12:00');
-    final endCtrl = TextEditingController(text: '14:00');
-    final reasonCtrl = TextEditingController(text: 'Almoço / Intervalo');
+    final priceCtrl =
+        TextEditingController(text: (existing?['price'] ?? '40').toString());
+    final durCtrl =
+        TextEditingController(text: (existing?['duration'] ?? '40').toString());
 
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF141417),
-        title: const Text('Adicionar Pausa / Bloqueio',
-            style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16)),
+        title: Text(existing == null ? 'Novo Item' : 'Editar Item'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
-              controller: dateCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Data (DD/MM/AAAA ou vazio para diário)',
-              ),
-            ),
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nome')),
             TextField(
-              controller: startCtrl,
-              decoration: const InputDecoration(labelText: 'Início (HH:MM)'),
-            ),
+                controller: priceCtrl,
+                decoration: const InputDecoration(labelText: 'Preço')),
             TextField(
-              controller: endCtrl,
-              decoration: const InputDecoration(labelText: 'Fim (HH:MM)'),
-            ),
-            TextField(
-              controller: reasonCtrl,
-              decoration: const InputDecoration(labelText: 'Motivo'),
-            ),
+                controller: durCtrl,
+                decoration: const InputDecoration(labelText: 'Duração (min)')),
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFD4AF37),
-              foregroundColor: Colors.black,
-            ),
             onPressed: () async {
-              setState(() {
-                _pauses.add({
-                  'date': dateCtrl.text.trim(),
-                  'start': _normalizeTimeShared(startCtrl.text),
-                  'end': _normalizeTimeShared(endCtrl.text),
-                  'reason': reasonCtrl.text.trim(),
-                });
-              });
-              await _savePausesAndSync();
+              final node = isPlan ? 'plans' : 'services';
+              final id = (existing?['id'] ??
+                      '${isPlan ? 'pln' : 'srv'}_${DateTime.now().millisecondsSinceEpoch}')
+                  .toString();
+              final payload = {
+                'id': id,
+                'name': nameCtrl.text.trim(),
+                'price': _parseMoneyValueShared(priceCtrl.text),
+                'duration': int.tryParse(durCtrl.text.trim()) ?? 40,
+                'isPlan': isPlan,
+                'sessionsPerMonth': isPlan ? 4 : 1,
+                'active': true,
+              };
+              await http.put(
+                Uri.parse('$kFirebaseDbUrl/$node/$id.json'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode(payload),
+              );
+              await _fetchCatalog();
+              await _publishAllConfigToSite(showFeedback: true);
               if (ctx.mounted) Navigator.pop(ctx);
             },
-            child: const Text('Salvar Pausa'),
+            child: const Text('Salvar'),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildClientsAndPlansTab() {
-    final filteredClients = _clients.where((c) {
-      if (_clientSearchQuery.trim().isEmpty) return true;
-      final q = _normalizeNameShared(_clientSearchQuery);
-      final  nm = _normalizeNameShared((c['name'] ?? '').toString());
-      final ph = (c['phone'] ?? '').toString();
-      return nm.contains(q) || ph.contains(q);
-    }).toList();
+  Widget _buildExpedienteTab() {
+    const orderedKeys = ['1', '2', '3', '4', '5', '6', '0'];
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _buildHeaderBanner(),
+        ...orderedKeys.map((dayKey) {
+          final info = _expediente[dayKey] ?? {};
+          final bool ativo = info['ativo'] == true;
+          final bool t2Ativo = info['t2Ativo'] == true;
+          return Card(
+            color: const Color(0xFF141417),
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: ativo,
+                        onChanged: (v) => setState(
+                            () => _expediente[dayKey]!['ativo'] = v ?? false),
+                      ),
+                      Text((info['name'] ?? '').toString(),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFFF3D97E))),
+                    ],
+                  ),
+                  if (ativo)
+                    Row(
+                      children: [
+                        Expanded(
+                            child: TextField(
+                                controller:
+                                    _expControllers['${dayKey}_t1Ini'])),
+                        const SizedBox(width: 6),
+                        Expanded(
+                            child: TextField(
+                                                                controller:
+                                    _expControllers['${dayKey}_t1Fim'])),
+                        if (t2Ativo) ...[
+                          const SizedBox(width: 6),
+                          Expanded(
+                              child: TextField(
+                                  controller:
+                                      _expControllers['${dayKey}_t2Ini'])),
+                          const SizedBox(width: 6),
+                          Expanded(
+                              child: TextField(
+                                  controller:
+                                      _expControllers['${dayKey}_t2Fim'])),
+                        ],
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          );
+        }),
+        ElevatedButton(
+          onPressed: _saveExpedienteAndSync,
+          child: const Text('SALVAR EXPEDIENTE'),
+        ),
+      ],
+    );
+  }
 
+  Widget _buildClientsAndPlansTab() {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
@@ -4982,391 +4063,89 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Expanded(
-              child: Text(
-                'ASSINANTES DE PLANO (COM VENCIMENTO)',
+            const Text('ASSINANTES DE PLANO',
                 style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFFF3D97E),
-                  fontSize: 13,
-                ),
-              ),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFD4AF37),
-                foregroundColor: Colors.black,
-              ),
+                    fontWeight: FontWeight.bold, color: Color(0xFFF3D97E))),
+            ElevatedButton(
               onPressed: () => _openPlanMemberDialog(),
-              icon: const Icon(Icons.person_add, size: 16),
-              label: const Text('Acrescentar no Plano'),
+              child: const Text('+ Assinante'),
             ),
           ],
         ),
-        const SizedBox(height: 6),
-        const Text(
-          '• Plano Válido: bloqueia preço avulso e direciona o cliente só para o plano.\n• Plano Vencido: libera automaticamente o preço avulso.',
-          style: TextStyle(fontSize: 11, color: Colors.white70),
-        ),
-        const SizedBox(height: 10),
-        if (_planMembers.isEmpty)
-          const Card(
-            color: Color(0xFF141417),
-            child: Padding(
-              padding: EdgeInsets.all(14),
-              child: Text('Nenhum cliente cadastrado nos planos mensais.'),
-            ),
-          )
-        else
-          ..._planMembers.map((m) {
-            final bool valid = _isPlanMemberValid(m);
-            final String expStr = (m['expiresAt'] ?? 'Sem data').toString();
-            final String cName = (m['clientName'] ?? 'Cliente').toString();
-            final String phone = (m['phone'] ?? '').toString();
-            final String planName = (m['planName'] ?? 'Plano').toString();
-
-            return Card(
+        ..._planMembers.map((m) => Card(
               color: const Color(0xFF141417),
-              margin: const EdgeInsets.only(bottom: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: BorderSide(
-                  color: valid
-                      ? Colors.greenAccent.withValues(alpha: 0.5)
-                      : Colors.redAccent.withValues(alpha: 0.6),
+              child: ListTile(
+                title: Text((m['clientName'] ?? '').toString()),
+                subtitle: Text(
+                    '${m['planName']} • Vence: ${m['expiresAt'] ?? ''}'),
+                trailing: IconButton(
+                  icon: const Icon(Icons.edit),
+                  onPressed: () => _openPlanMemberDialog(existing: m),
                 ),
               ),
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            cName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                              color: Color(0xFFF3D97E),
-                            ),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: valid
-                                ? Colors.green.withValues(alpha: 0.25)
-                                : Colors.red.withValues(alpha: 0.25),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            valid
-                                ? 'ATIVO • SÓ PLANO'
-                                : 'VENCIDO • AVULSO LIBERADO',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: valid
-                                  ? Colors.greenAccent
-                                  : Colors.redAccent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '$planName • Vencimento: $expStr',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    if (phone.isNotEmpty)
-                      Text(
-                        'WhatsApp: $phone',
-                        style: const TextStyle(
-                            fontSize: 11, color: Colors.white60),
-                      ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        _miniActionBtn(
-                          label: 'Editar / Renovar Data',
-                          icon: Icons.edit_calendar,
-                          color: const Color(0xFFF3D97E),
-                          onTap: () => _openPlanMemberDialog(existing: m),
-                        ),
-                        _miniActionBtn(
-                          label: 'Enviar Lembrete WhatsApp',
-                          icon: Icons.notifications_active,
-                          color: Colors.greenAccent,
-                          onTap: () => _sendManualPlanExpiryWhatsApp(m),
-                        ),
-                        _miniActionBtn(
-                          label: 'Remover',
-                          icon: Icons.delete_outline,
-                          color: Colors.redAccent,
-                          onTap: () async {
-                            final id = (m['id'] ?? '').toString();
-                            if (id.isNotEmpty) {
-                              await http.delete(Uri.parse(
-                                  '$kFirebaseDbUrl/plan_members/$id.json'));
-                            }
-                            await _fetchClientsAndPlanMembers();
-                            await _syncPlanRulesToSiteRemote();
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-        const Divider(height: 28, color: Colors.white24),
-        const Text(
-          'BANCO DE DADOS DE CLIENTES (NOME & CONTATO SALVOS)',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFFF3D97E),
-            fontSize: 13,
-          ),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          onChanged: (v) => setState(() => _clientSearchQuery = v),
-          decoration: InputDecoration(
-            hintText: 'Pesquisar cliente por nome ou telefone...',
-            prefixIcon: const Icon(Icons.search),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-        ),
-        const SizedBox(height: 8),
-        ...filteredClients.map((c) {
-          return Card(
-            color: const Color(0xFF141417),
-            margin: const EdgeInsets.only(bottom: 6),
-            child: ListTile(
-              dense: true,
-              title: Text(
-                (c['name'] ?? 'Cliente').toString(),
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text(
-                'Tel: ${c['phone'] ?? 'Não informado'} • Visitas: ${c['totalBookings'] ?? 0}',
-                style: const TextStyle(fontSize: 11),
-              ),
-              trailing: TextButton(
-                onPressed: () => _openPlanMemberDialog(
-                  presetName: (c['name'] ?? '').toString(),
-                  presetPhone: (c['phone'] ?? '').toString(),
-                ),
-                child: const Text(
-                  '+ Plano',
-                  style: TextStyle(color: Color(0xFFD4AF37)),
-                ),
-              ),
-            ),
-          );
-        }),
+            )),
       ],
     );
   }
 
-  Future<void> _sendManualPlanExpiryWhatsApp(JsonMap m) async {
-    final cName = (m['clientName'] ?? 'Cliente').toString();
-    final planName = (m['planName'] ?? 'Plano Mensal').toString();
-    final expStr = (m['expiresAt'] ?? '').toString();
-    final phone = _normalizePhone((m['phone'] ?? '').toString());
-
-    final msg =
-        'Olá $cName! Lembrete da *Barbearia Mr Jone*: a data de vencimento do seu *$planName* está chegando ($expStr). Avise-nos para renovar!';
-    final encoded = Uri.encodeComponent(msg);
-    final uri = phone.length >= 12
-        ? Uri.parse('https://api.whatsapp.com/send?phone=$phone&text=$encoded')
-        : Uri.parse('https://api.whatsapp.com/send?text=$encoded');
-
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  Future<void> _openPlanMemberDialog({
-    JsonMap? existing,
-    String? presetName,
-    String? presetPhone,
-  }) async {
+  Future<void> _openPlanMemberDialog({JsonMap? existing}) async {
     final nameCtrl = TextEditingController(
-        text: (existing?['clientName'] ?? presetName ?? '').toString());
-    final phoneCtrl = TextEditingController(
-        text: (existing?['phone'] ?? presetPhone ?? '').toString());
-    final defaultExpiry =
-        _formatDateBR(DateTime.now().add(const Duration(days: 30)));
+        text: (existing?['clientName'] ?? '').toString());
+    final phoneCtrl =
+        TextEditingController(text: (existing?['phone'] ?? '').toString());
     final expiryCtrl = TextEditingController(
-        text: (existing?['expiresAt'] ?? defaultExpiry).toString());
-
-    JsonMap selectedPlan = _plans.firstWhere(
-      (p) =>
-          _normalizeNameShared(p['name'].toString()) ==
-          _normalizeNameShared((existing?['planName'] ?? '').toString()),
-      orElse: () => _plans.first,
-    );
-    bool autoReminderEnabled = existing?['autoReminder'] != false;
+        text: (existing?['expiresAt'] ??
+                _formatDateBR(DateTime.now().add(const Duration(days: 30))))
+            .toString());
+    JsonMap selectedPlan = _plans.first;
 
     await showDialog(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return AlertDialog(
-              backgroundColor: const Color(0xFF141417),
-              title: Text(
-                existing == null
-                    ? 'Acrescentar Cliente no Plano'
-                    : 'Editar Assinante do Plano',
-                style: const TextStyle(color: Color(0xFFF3D97E), fontSize: 16),
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: nameCtrl,
-                      decoration:
-                          const InputDecoration(labelText: 'Nome do Cliente'),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: phoneCtrl,
-                      keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(
-                          labelText: 'WhatsApp (DDD + Número)'),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: expiryCtrl,
-                            decoration: const InputDecoration(
-                                labelText: 'Data de Vencimento (DD/MM/AAAA)'),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.calendar_today,
-                              color: Color(0xFFD4AF37)),
-                          onPressed: () async {
-                            final picked = await showDatePicker(
-                              context: ctx,
-                              initialDate: _parseDateString(expiryCtrl.text) ??
-                                  DateTime.now().add(const Duration(days: 30)),
-                              firstDate: DateTime(2024),
-                              lastDate: DateTime(2032),
-                            );
-                            if (picked != null) {
-                              setModalState(() {
-                                expiryCtrl.text = _formatDateBR(picked);
-                              });
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      value: selectedPlan['name'].toString(),
-                      isExpanded: true,
-                      dropdownColor: const Color(0xFF1D1D22),
-                      items: _plans.map((p) {
-                        final pr =
-                            (double.tryParse('${p['price'] ?? 0}') ?? 0.0)
-                                .toStringAsFixed(2);
-                        return DropdownMenuItem<String>(
-                          value: p['name'].toString(),
-                          child: Text(
-                            '${p['name']} • R\$ $pr',
-                            style: const TextStyle(fontSize: 12),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        );
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val == null) return;
-                        setModalState(() {
-                          selectedPlan = _plans
-                              .firstWhere((p) => p['name'].toString() == val);
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text(
-                        'Lembrete automático antes do vencimento',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      value: autoReminderEnabled,
-                      activeColor: const Color(0xFFD4AF37),
-                      onChanged: (v) =>
-                          setModalState(() => autoReminderEnabled = v),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancelar'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFD4AF37),
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: () async {
-                    final normPhone = _normalizePhone(phoneCtrl.text);
-                    final id = (existing?['id'] ??
-                            'mem_${normPhone.isNotEmpty ? normPhone : DateTime.now().millisecondsSinceEpoch}')
-                        .toString();
-
-                    final payload = {
-                      'id': id,
-                      'clientName': nameCtrl.text.trim(),
-                      'phone': normPhone,
-                      'planId': (selectedPlan['id'] ?? '').toString(),
-                      'planName': selectedPlan['name'],
-                      'planPrice': selectedPlan['price'],
-                      'duration': selectedPlan['duration'] ?? 40,
-                      'sessionsPerMonth': selectedPlan['sessionsPerMonth'] ?? 4,
-                      'expiresAt': _normalizeDateShared(expiryCtrl.text),
-                      'active': true,
-                      'autoReminder': autoReminderEnabled,
-                      'updatedAt': DateTime.now().toIso8601String(),
-                    };
-
-                    await http.put(
-                      Uri.parse('$kFirebaseDbUrl/plan_members/$id.json'),
-                      headers: {'Content-Type': 'application/json'},
-                      body: jsonEncode(payload),
-                    );
-
-                    await _upsertClientFromBooking(
-                      name: nameCtrl.text.trim(),
-                      phone: normPhone,
-                      incrementCount: false,
-                    );
-
-                    await _fetchClientsAndPlanMembers();
-                    await _syncPlanRulesToSiteRemote();
-                    if (ctx.mounted) Navigator.pop(ctx);
-                  },
-                  child: const Text('Salvar e Sincronizar'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141417),
+        title: const Text('Assinante do Plano'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nome')),
+            TextField(
+                controller: phoneCtrl,
+                decoration: const InputDecoration(labelText: 'WhatsApp')),
+            TextField(
+                controller: expiryCtrl,
+                decoration: const InputDecoration(labelText: 'Vencimento')),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () async {
+              final normPhone = _normalizePhone(phoneCtrl.text);
+              final id = (existing?['id'] ??
+                      'mem_${normPhone.isNotEmpty ? normPhone : DateTime.now().millisecondsSinceEpoch}')
+                  .toString();
+              await http.put(
+                Uri.parse('$kFirebaseDbUrl/plan_members/$id.json'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'id': id,
+                  'clientName': nameCtrl.text.trim(),
+                  'phone': normPhone,
+                  'planName': selectedPlan['name'],
+                  'planPrice': selectedPlan['price'],
+                  'expiresAt': _normalizeDateShared(expiryCtrl.text),
+                  'active': true,
+                }),
+              );
+              await _fetchClientsAndPlanMembers();
+              await _syncPlanRulesToSiteRemote();
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -5378,14 +4157,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'EQUIPE DE BARBEIROS (APP & SITE)',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Color(0xFFF3D97E),
-                fontSize: 13,
-              ),
-            ),
+            const Text('EQUIPE DE BARBEIROS',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold, color: Color(0xFFF3D97E))),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFFD4AF37),
@@ -5403,15 +4177,13 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
             ChoiceChip(
               label: const Text('Diário'),
               selected: _barberReportPeriod == 'diario',
-              selectedColor: const Color(0xFFD4AF37),
               onSelected: (_) =>
                   setState(() => _barberReportPeriod = 'diario'),
             ),
-            const SizedBox(width: 6),
+                          const SizedBox(width: 6),
             ChoiceChip(
               label: const Text('Semanal'),
               selected: _barberReportPeriod == 'semanal',
-              selectedColor: const Color(0xFFD4AF37),
               onSelected: (_) =>
                   setState(() => _barberReportPeriod = 'semanal'),
             ),
@@ -5419,120 +4191,66 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
             ChoiceChip(
               label: const Text('Mensal'),
               selected: _barberReportPeriod == 'mensal',
-              selectedColor: const Color(0xFFD4AF37),
               onSelected: (_) =>
                   setState(() => _barberReportPeriod = 'mensal'),
             ),
           ],
         ),
         const SizedBox(height: 10),
-        if (_barbers.isEmpty)
-          const Card(
-            color: Color(0xFF141417),
-            child: Padding(
-              padding: EdgeInsets.all(14),
-              child: Text(
-                'Nenhum barbeiro cadastrado. Clique em "Novo Barbeiro" para adicionar.',
-                style: TextStyle(fontSize: 12, color: Colors.white70),
+        ..._barbers.map((br) {
+          final bName = (br['name'] ?? '').toString().trim();
+          final roleStr = (br['role'] ?? 'Barbeiro').toString();
+          final commPct = _getBarberCommissionPct(bName);
+
+          double gerado = 0;
+          int atendimentos = 0;
+          for (final bk in _bookings) {
+            if (!_shouldCountBooking(bk,
+                onlyCompleted: _onlyCompletedInAccounting)) {
+              continue;
+            }
+            if (!_matchesPeriod(bk, _barberReportPeriod)) continue;
+            if (!_sameBarberName(_extractBookingBarberRaw(bk), bName)) continue;
+            gerado += _calcBookingValue(bk);
+            atendimentos++;
+          }
+          final comissao = gerado * (commPct / 100.0);
+          final barbearia = (gerado - comissao).clamp(0.0, double.infinity);
+
+          return Card(
+            color: const Color(0xFF141417),
+            margin: const EdgeInsets.only(bottom: 8),
+            child: ListTile(
+              title: Text(
+                '$bName • Comissão: ${commPct.toStringAsFixed(0)}%',
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, color: Color(0xFFF3D97E)),
+              ),
+              subtitle: Text(
+                '$roleStr ($atendimentos atend.)
+Bruto: R\$ ${gerado.toStringAsFixed(2)} • Barbeiro: R\$ ${comissao.toStringAsFixed(2)} • Barbearia: R\$ ${barbearia.toStringAsFixed(2)}',
+                style: const TextStyle(fontSize: 12),
+              ),
+              isThreeLine: true,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
+                    onPressed: () => _openBarberDialog(existing: br),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline,
+                        color: Colors.redAccent),
+                    onPressed: () => _deleteBarber(br),
+                  ),
+                ],
               ),
             ),
-          )
-        else
-          ..._barbers.map((br) {
-            final bName = (br['name'] ?? '').toString().trim();
-            final displayName = bName.isEmpty ? 'Sem Nome' : bName;
-            final roleStr = (br['role'] ?? 'Barbeiro').toString();
-            final commPct = _getBarberCommissionPct(bName);
-
-            double gerado = 0;
-            int atendimentos = 0;
-            for (final bk in _bookings) {
-              if (!_shouldCountBooking(bk,
-                  onlyCompleted: _onlyCompletedInAccounting)) {
-                continue;
-              }
-              if (!_matchesPeriod(bk, _barberReportPeriod)) continue;
-              if (!_sameBarberName(_extractBookingBarberRaw(bk), bName)) {
-                continue;
-              }
-              gerado += _calcBookingValue(bk);
-              atendimentos++;
-            }
-            final comissao = gerado * (commPct / 100.0);
-
-            return Card(
-              color: const Color(0xFF141417),
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                title: Text(
-                  '$displayName • Comissão: ${commPct.toStringAsFixed(0)}%',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFF3D97E),
-                  ),
-                ),
-                subtitle: Text(
-                  '$roleStr\nAtendimentos: $atendimentos • Faturamento: R\$ ${gerado.toStringAsFixed(2)} • Comissão: R\$ ${comissao.toStringAsFixed(2)}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                isThreeLine: true,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Editar Barbeiro / Comissão',
-                      icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
-                      onPressed: () => _openBarberDialog(existing: br),
-                    ),
-                    IconButton(
-                      tooltip: 'Excluir Barbeiro',
-                      icon: const Icon(Icons.delete_outline,
-                          color: Colors.redAccent),
-                      onPressed: () => _confirmDeleteBarber(br),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
+          );
+        }),
       ],
     );
-  }
-
-  Future<void> _confirmDeleteBarber(JsonMap br) async {
-    final bName = (br['name'] ?? 'Barbeiro').toString();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF141417),
-        title: const Text(
-          'Excluir Barbeiro',
-          style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16),
-        ),
-        content: Text(
-          'Deseja excluir "$bName" do App e do Site?',
-          style: const TextStyle(fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.redAccent,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Excluir'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      await _deleteBarber(br);
-    }
   }
 
   Future<void> _openBarberDialog({JsonMap? existing}) async {
@@ -5547,64 +4265,39 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF141417),
-        title: Text(
-          existing == null ? 'Adicionar Barbeiro' : 'Editar Barbeiro & Comissão',
-          style: const TextStyle(color: Color(0xFFF3D97E), fontSize: 16),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
+        title: Text(existing == null ? 'Adicionar Barbeiro' : 'Editar Barbeiro'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
                 controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Nome do Barbeiro'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
+                decoration: const InputDecoration(labelText: 'Nome')),
+            TextField(
                 controller: roleCtrl,
-                decoration: const InputDecoration(labelText: 'Função / Cargo'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
+                decoration: const InputDecoration(labelText: 'Cargo')),
+            TextField(
                 controller: commCtrl,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                    labelText: 'Comissão (%) ex: 50 ou 100'),
-              ),
-            ],
-          ),
+                decoration: const InputDecoration(labelText: 'Comissão (%)')),
+          ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFD4AF37),
-              foregroundColor: Colors.black,
-            ),
             onPressed: () async {
               final cleanName = nameCtrl.text.trim();
-              if (cleanName.isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                      content: Text('Informe o nome do barbeiro.')),
-                );
-                return;
-              }
-              final parsedComm =
-                  double.tryParse(commCtrl.text.replaceAll(',', '.')) ?? 50.0;
-
+              if (cleanName.isEmpty) return;
               await _saveBarber(
                 existing: existing,
                 name: cleanName,
                 role: roleCtrl.text,
-                commission: parsedComm,
+                commission: _parseMoneyValueShared(commCtrl.text),
               );
               if (ctx.mounted) Navigator.pop(ctx);
             },
-            child: const Text('Salvar e Sincronizar'),
+            child: const Text('Salvar'),
           ),
         ],
       ),
@@ -5616,98 +4309,26 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       padding: const EdgeInsets.all(14),
       children: [
         _buildHeaderBanner(),
-        Card(
-          color: const Color(0xFF141417),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: const BorderSide(color: Color(0x44D4AF37)),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'SINCRONIZAÇÃO EM TEMPO REAL (APP ↔ SITE)',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFF3D97E),
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Tudo o que você alterar no app (agendamentos, exclusões que liberam horários no site, preços, expediente, barbeiros e comissões) reflete no site imediatamente.',
-                  style: TextStyle(fontSize: 12, color: Colors.white70),
-                ),
-                const SizedBox(height: 12),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFD4AF37),
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: () => _publishAllConfigToSite(showFeedback: true),
-                  icon: const Icon(Icons.cloud_upload),
-                  label: const Text(
-                    'SINCRONIZAR APP E SITE AGORA',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        ElevatedButton.icon(
+          onPressed: () => _publishAllConfigToSite(showFeedback: true),
+          icon: const Icon(Icons.cloud_upload),
+          label: const Text('SINCRONIZAR APP E SITE AGORA'),
         ),
-        const SizedBox(height: 14),
-        Card(
-          color: const Color(0xFF141417),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: const BorderSide(color: Color(0x44D4AF37)),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'SEGURANÇA DO PAINEL ADMIN',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFF3D97E),
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _newPassController,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Nova palavra-passe admin',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF232329),
-                    foregroundColor: const Color(0xFFF3D97E),
-                  ),
-                  onPressed: () => _saveNewAdminPass(_newPassController.text),
-                  child: const Text('GUARDAR NOVA SENHA'),
-                ),
-                const SizedBox(height: 12),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFD4AF37),
-                    foregroundColor: Colors.redAccent,
-                    side: const BorderSide(color: Colors.redAccent),
-                  ),
-                  onPressed: _logoutAccount,
-                  icon: const Icon(Icons.logout),
-                  label: const Text('SAIR DO PAINEL'),
-                ),
-              ],
-            ),
-          ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _newPassController,
+          obscureText: true,
+          decoration:
+              const InputDecoration(labelText: 'Nova palavra-passe admin'),
+        ),
+        ElevatedButton(
+          onPressed: () => _saveNewAdminPass(_newPassController.text),
+          child: const Text('GUARDAR NOVA SENHA'),
+        ),
+        const SizedBox(height: 12),
+        ElevatedButton(
+          onPressed: _logoutAccount,
+          child: const Text('SAIR DO PAINEL'),
         ),
       ],
     );
