@@ -2939,8 +2939,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         Padding(
           padding: const EdgeInsets.all(6),
           child: Text(
-            '$label
-(${data['count']})',
+            '$label (${data['count']})',
             style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
           ),
                     ),
@@ -4228,7 +4227,9 @@ $endStr',
               ),
               subtitle: Text(
                 '$roleStr ($atendimentos atend.)
-Bruto: R\$ ${gerado.toStringAsFixed(2)} • Barbeiro: R\$ ${comissao.toStringAsFixed(2)} • Barbearia: R\$ ${barbearia.toStringAsFixed(2)}',
+                'Bruto: R\$ ${gerado.toStringAsFixed(2)} • '
+                'Barbeiro: R\$ ${comissao.toStringAsFixed(2)} • '
+                'Barbearia: R\$ ${barbearia.toStringAsFixed(2)}',
                 style: const TextStyle(fontSize: 12),
               ),
               isThreeLine: true,
