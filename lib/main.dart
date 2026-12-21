@@ -152,7 +152,8 @@ final List<JsonMap> kDefaultServices = [
     'sessionsPerMonth': 1,
     'active': true,
   },
-        'id': 'def_srv_7',
+  {
+       'id': 'def_srv_7',
     'name': 'Pigmentação',
     'category': 'Barba & Acabamentos',
     'price': 15.0,
@@ -307,7 +308,7 @@ String _canonicalBarberKeyShared(String raw) {
       n == 'mr jone' ||
       n == 'mrjone' ||
       n == 'jhonny' ||
-            n == 'jony' ||
+      n == 'jony' ||
       n == 'jonny' ||
       n == 'sem preferencia' ||
       n == 'qualquer' ||
@@ -461,7 +462,7 @@ String _normalizeDateShared(String raw) {
 DateTime? _parseDateShared(String raw) {
   final clean = raw.trim();
   if (clean.isEmpty) return null;
-      final brMatch = RegExp(r'(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2,4})')
+  final brMatch = RegExp(r'(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2,4})')
       .firstMatch(clean);
   if (brMatch != null) {
     final p1 = int.tryParse(brMatch.group(1)!);
@@ -582,7 +583,7 @@ String _bookingDedupeKey(Map b, String firebaseKey) {
   final barber = _canonicalBarberKeyShared(_extractBookingBarberRaw(b));
 
   if (date.isNotEmpty && time.isNotEmpty) {
-    return 'slot:$date|$time|$barber';
+    return 'slot:$date|$time\vert{}$barber';
   }
 
   final explicitId = (b['bookingId'] ?? b['clientBookingId'] ?? b['uid'] ?? '')
@@ -612,7 +613,45 @@ int _bookingStatusPriority(Map b) {
 
 List<JsonMap> _deduplicateBookingsList(List<JsonMap> rawItems) {
   final Map<String, JsonMap> byDedupe = {};
-    ```dart
+
+  for (final item in rawItems) {
+    final k = (item['firebaseKey'] ?? '').toString();
+    final dKey = _bookingDedupeKey(item, k);
+    final existing = byDedupe[dKey];
+
+    if (existing == null) {
+      item['_mergedFirebaseKeys'] = <String>[if (k.isNotEmpty) k];
+      byDedupe[dKey] = item;
+    } else {
+      final prevPrio = _bookingStatusPriority(existing);
+      final currPrio = _bookingStatusPriority(item);
+      final prevUpdated =
+          (existing['updatedAt'] ?? existing['createdAt'] ?? '').toString();
+      final currUpdated =
+          (item['updatedAt'] ?? item['createdAt'] ?? '').toString();
+
+      final bool currentIsBetter = currPrio > prevPrio ||
+          (currPrio == prevPrio && currUpdated.compareTo(prevUpdated) >= 0);
+
+      final mergedKeys = <String>{
+        ...((existing['_mergedFirebaseKeys'] as List?)
+                ?.map((e) => e.toString()) ??
+            [(existing['firebaseKey'] ?? '').toString()]),
+        if (k.isNotEmpty) k,
+      }.where((e) => e.isNotEmpty).toList();
+
+      if (currentIsBetter) {
+        if (_extractBookingClientPhone(item).isEmpty &&
+            _extractBookingClientPhone(existing).isNotEmpty) {
+          item['clientPhone'] = _extractBookingClientPhone(existing);
+          item['phone'] = _extractBookingClientPhone(existing);
+        }
+        item['_mergedFirebaseKeys'] = mergedKeys;
+        byDedupe[dKey] = item;
+      } else {
+        if (_extractBookingClientPhone(existing).isEmpty &&
+            _extractBookingClientPhone(item).isNotEmpty) {
+          existing['clientPhone'] = _extractBookingClientPhone(item);
           existing['phone'] = _extractBookingClientPhone(item);
         }
         existing['_mergedFirebaseKeys'] = mergedKeys;
@@ -733,7 +772,7 @@ Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
         'clientName': clientName,
         'clientPhone': normPhone,
         'phone': normPhone,
-                  'dateLabel': normDate,
+        'dateLabel': normDate,
         'date': normDate,
         'time': normTime,
         'barberName': barberRaw,
@@ -888,7 +927,7 @@ Future<void> _upsertClientRemote({
           'name': finalName,
           'phone': finalPhone,
           'updatedAt': DateTime.now().toIso8601String(),
-                    },
+        },
       );
     }
     final nameKey = _normalizeNameShared(finalName).replaceAll(' ', '_');
@@ -982,7 +1021,7 @@ Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
       int dur = int.tryParse('${b['duration'] ?? 40}') ?? 40;
       if (b['items'] is List && (b['items'] as List).isNotEmpty) {
         int sumDur = 0;
-        for (final it in (b['items'] as List).whereType<Map>()) {
+        for (final it in (b['items'] as List).whereType()) {
           sumDur += int.tryParse('${it['duration'] ?? 40}') ?? 40;
         }
         if (sumDur > 0) dur = sumDur;
@@ -1042,7 +1081,7 @@ Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
         };
       }
     }
-          await Future.wait([
+    await Future.wait([
       _rtdbPut('/occupied_slots.json', {
         'byDate': byDate,
         'byBarberAndDate': byBarberAndDate,
@@ -1195,197 +1234,161 @@ void _onStartBackground(ServiceInstance service) async {
       _bgChecking = false;
     }
   }
-    ### PARTE 13/28
-```dart
-      for (final novo in brandNew) {
-        final client = _extractBookingClientName(novo);
-        final phone = _extractBookingClientPhone(novo);
-        final dateLbl = _extractBookingDateRaw(novo);
-        final timeLbl = _extractBookingTimeRaw(novo);
-        final barber = _extractBookingBarberRaw(novo);
+  await checkNewBookingsBg();
 
-        await _upsertClientRemote(
-          name: client,
-          phone: phone,
-          bookingDate: dateLbl,
-          bookingTime: timeLbl,
-          incrementCount: true,
-        );
+  Timer.periodic(const Duration(seconds: 10), (_) async {
+    await checkNewBookingsBg();
+  });
+}
 
-        _newAlerts.insert(0, {
-          ...novo,
-          '_alertTitle': 'Novo agendamento',
-          '_alertBody': '$dateLbl às $timeLbl • $barber',
-        });
+Future<void> _initBackgroundService() async {
+  final service = FlutterBackgroundService();
+  await service.configure(
+    androidConfiguration: AndroidConfiguration(
+      onStart: _onStartBackground,
+      autoStart: true,
+      isForegroundMode: true,
+      notificationChannelId: 'mrjone_bg_monitor',
+      initialNotificationTitle: 'Barbearia Mr Jone • Gestão Ativa',
+      initialNotificationContent:
+          'Sincronizando horários por duração dos serviços',
+      foregroundServiceNotificationId: 888,
+    ),
+    iosConfiguration: IosConfiguration(
+      autoStart: false,
+      onForeground: _onStartBackground,
+    ),
+  );
+  await service.startService();
+}
 
-        await _showBookingNotification(
-          'Novo agendamento • $client',
-          '$dateLbl às $timeLbl ($barber)',
-          DateTime.now().millisecondsSinceEpoch % 100000,
-        );
-      }
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await _initNotifications();
+  await _initBackgroundService();
+  runApp(const MrJoneGestaoApp());
+}
 
-      await prefs.setStringList(kPrefKnownBookingKeys, allSignatures.toList());
+class MrJoneGestaoApp extends StatelessWidget {
+  const MrJoneGestaoApp({super.key});
 
-      if (mounted) {
-        setState(() {
-          _bookings = _deduplicateBookingsList(loaded);
-          _fetchingBookings = false;
-          _firstLoadDone = true;
-          if (!silent) {
-            _loading = false;
-            _statusMsg = '${_bookings.length} marcação(ões) carregadas';
-          }
-        });
-      } else {
-        _fetchingBookings = false;
-      }
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Barbearia Mr Jone • Gestão Completa',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF0B0B0C),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFFD4AF37),
+          secondary: Color(0xFFF3D97E),
+          surface: Color(0xFF141417),
+        ),
+      ),
+      home: const GestaoHomePage(),
+    );
+  }
+}
 
-      await _publishOccupiedSlotsFromBookings(_bookings);
-      await _syncPlanRulesToSiteRemote();
-    } catch (e) {
-      _fetchingBookings = false;
-      if (mounted && !silent) {
-        setState(() {
-          _loading = false;
-          _statusMsg = 'Erro ao carregar marcações';
-        });
-      }
+class GestaoHomePage extends StatefulWidget {
+  const GestaoHomePage({super.key});
+
+  @override
+  State<GestaoHomePage> createState() => _GestaoHomePageState();
+}
+
+class _GestaoHomePageState extends State<GestaoHomePage> {
+  bool _unlocked = false;
+  bool _loading = false;
+  bool _fetchingBookings = false;
+  bool _publishingConfig = false;
+  bool _savingBarber = false;
+  int _tabIndex = 0;
+  int _selectedBarberTabIdx = 0;
+
+  bool _onlyCompletedInAccounting = true;
+  String _accountingPeriodFilter = 'diario';
+  String _barberReportPeriod = 'mensal';
+
+  DateTime _gridSelectedDate = DateTime.now();
+  String _clientSearchQuery = '';
+
+  String _statusMsg = 'A aguardar ligação ao Firebase';
+  String _adminPass = kDefaultAdminPass;
+
+  int _gridServiceDurationMinutes = 0;
+  String _gridSelectedServiceId = 'all';
+
+  final TextEditingController _passController = TextEditingController();
+  final TextEditingController _newPassController = TextEditingController();
+  final Map<String, TextEditingController> _expControllers = {};
+
+  Map<String, JsonMap> _expediente = {};
+  List<JsonMap> _pauses = [];
+  List<JsonMap> _bookings = [];
+  List<JsonMap> _newAlerts = [];
+  List<JsonMap> _services = [];
+  List<JsonMap> _plans = [];
+  List<JsonMap> _barbers = [];
+  List<JsonMap> _clients = [];
+  List<JsonMap> _planMembers = [];
+
+  final Set<String> _knownSignatures = {};
+  bool _firstLoadDone = false;
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = kDefaultServices.map((e) => JsonMap.from(e)).toList();
+    _plans = kDefaultPlans.map((e) => JsonMap.from(e)).toList();
+    _barbers = kDefaultBarbers.map((e) => JsonMap.from(e)).toList();
+    _expediente = _cloneDefaultExpediente();
+    _rebuildExpedienteControllers();
+    _loadSavedSessionAndPass();
+  }
+
+  Map<String, JsonMap> _cloneDefaultExpediente() {
+    final Map<String, JsonMap> copy = {};
+    kDefaultExpediente.forEach((k, v) {
+      copy[k] = JsonMap.from(v);
+    });
+    return copy;
+  }
+
+  void _rebuildExpedienteControllers() {
+    for (final c in _expControllers.values) {
+      c.dispose();
+    }
+    _expControllers.clear();
+
+    for (final d in ['1', '2', '3', '4', '5', '6', '0']) {
+      final info = _expediente[d] ?? {};
+      _expControllers['${d}_t1Ini'] =
+          TextEditingController(text: (info['t1Inicio'] ?? '09:00').toString());
+      _expControllers['${d}_t1Fim'] =
+          TextEditingController(text: (info['t1Fim'] ?? '12:00').toString());
+      _expControllers['${d}_t2Ini'] =
+          TextEditingController(text: (info['t2Inicio'] ?? '14:00').toString());
+      _expControllers['${d}_t2Fim'] =
+          TextEditingController(text: (info['t2Fim'] ?? '19:00').toString());
     }
   }
 
-  Future<void> _fetchCatalog() async {
-    try {
-      final sRes = await _rtdbGet('/services.json');
-      final pRes = await _rtdbGet('/plans.json');
-
-      if (sRes.statusCode == 200 && sRes.body != 'null') {
-        final d = jsonDecode(sRes.body);
-        if (d is Map) {
-          final list = d.entries
-              .where((e) => e.value is Map)
-              .map((e) {
-                final item = JsonMap.from(e.value as Map);
-                item['id'] ??= e.key.toString();
-                return item;
-              })
-              .toList();
-          if (list.isNotEmpty && mounted) setState(() => _services = list);
-        }
+  void _syncExpedienteFromControllers() {
+    for (final d in ['1', '2', '3', '4', '5', '6', '0']) {
+      if (_expediente[d] == null) continue;
+      final t1Ini = _expControllers['${d}_t1Ini']?.text.trim();
+      final t1Fim = _expControllers['${d}_t1Fim']?.text.trim();
+      final t2Ini = _expControllers['${d}_t2Ini']?.text.trim();
+      final t2Fim = _expControllers['${d}_t2Fim']?.text.trim();
+      if (t1Ini != null && t1Ini.isNotEmpty) {
+        _expediente[d]!['t1Inicio'] = _normalizeTimeShared(t1Ini);
       }
-
-      if (pRes.statusCode == 200 && pRes.body != 'null') {
-        final d = jsonDecode(pRes.body);
-        if (d is Map) {
-          final list = d.entries
-              .where((e) => e.value is Map)
-              .map((e) {
-                final item = JsonMap.from(e.value as Map);
-                item['id'] ??= e.key.toString();
-                return item;
-              })
-              .toList();
-          if (list.isNotEmpty && mounted) setState(() => _plans = list);
-        }
+      if (t1Fim != null && t1Fim.isNotEmpty) {
+        _expediente[d]!['t1Fim'] = _normalizeTimeShared(t1Fim);
       }
-    } catch (_) {}
-  }
-
-  Future<void> _fetchBarbers() async {
-    try {
-      final res = await _rtdbGet('/barbers.json');
-      if (res.statusCode == 200 && res.body != 'null') {
-        final d = jsonDecode(res.body);
-        if (d is Map) {
-          final list = d.entries
-              .where((e) => e.value is Map)
-              .map((e) {
-                final item = JsonMap.from(e.value as Map);
-                item['id'] ??= e.key.toString();
-                return item;
-              })
-              .toList();
-          if (list.isNotEmpty && mounted) {
-            setState(() => _barbers = list);
-          }
-        }
-      }
-    } catch (_) {}
-  }
-
-  List<JsonMap> _filteredBookings() {
-    final q = _clientSearchQuery.trim().toLowerCase();
-    if (q.isEmpty) return _bookings;
-    return _bookings.where((b) {
-      final client = _extractBookingClientName(b).toLowerCase();
-      final phone = _extractBookingClientPhone(b).toLowerCase();
-      final barber = _extractBookingBarberRaw(b).toLowerCase();
-      return client.contains(q) || phone.contains(q) || barber.contains(q);
-    }).toList();
-  }
-
-  Future<void> _changeBookingStatus(
-    Map booking,
-    String newStatus,
-  ) async {
-    final keys = _allKeysForBooking(booking);
-    for (final key in keys) {
-      if (key.isEmpty) continue;
-      await _rtdbPatch('/bookings/$key.json', {'status': newStatus});
-      await _rtdbPatch('/site_bookings/$key.json', {'status': newStatus});
-      await _rtdbPatch('/agendamentos/$key.json', {'status': newStatus});
-    }
-    await _fetchBookings(silent: true);
-  }
-
-  Future<void> _deleteClient(String id) async {
-    await _rtdbDelete('/clients/$id.json');
-    await _fetchClientsAndPlanMembers();
-  }
-
-  Future<void> _deletePlanMember(String id) async {
-    await _rtdbDelete('/plan_members/$id.json');
-    await _fetchClientsAndPlanMembers();
-    await _syncPlanRulesToSiteRemote();
-  }
-
-  Future<void> _savePlanMember(JsonMap member) async {
-    final id = (member['id'] ?? '').toString();
-    final payload = Map<String, dynamic>.from(member)..remove('id');
-    if (id.isNotEmpty) {
-      await _rtdbPut('/plan_members/$id.json', payload);
-    } else {
-      await _rtdbPut(
-        '/plan_members/mem_${DateTime.now().millisecondsSinceEpoch}.json',
-        payload,
-      );
-    }
-    await _fetchClientsAndPlanMembers();
-    await _syncPlanRulesToSiteRemote();
-  }
-
-  Future<void> _saveBarber(JsonMap barber) async {
-    if (_savingBarber) return;
-    _savingBarber = true;
-    final id = (barber['id'] ?? '').toString().trim();
-    final payload = Map<String, dynamic>.from(barber)..remove('id');
-    if (id.isEmpty) {
-      final newId = 'barber_${DateTime.now().millisecondsSinceEpoch}';
-      await _rtdbPut('/barbers/$newId.json', payload);
-    } else {
-      await _rtdbPut('/barbers/$id.json', payload);
-    }
-    await _fetchBarbers();
-    await _publishAllConfigToSite();
-    _savingBarber = false;
-  }
-
-  Future<void> _deleteBarber(String id) async {
-    await _rtdbDelete('/barbers/$id.json');
-    await _fetchBarbers();
-    await _publishAllConfigToSite();
-  }
-         if (t2Ini != null && t2Ini.isNotEmpty) {
+      if (t2Ini != null && t2Ini.isNotEmpty) {
         _expediente[d]!['t2Inicio'] = _normalizeTimeShared(t2Ini);
       }
       if (t2Fim != null && t2Fim.isNotEmpty) {
@@ -1453,7 +1456,7 @@ void _onStartBackground(ServiceInstance service) async {
         final decoded = jsonDecode(savedPausesRaw);
         if (decoded is List) {
           loadedPauses = decoded
-              .whereType<Map>()
+              .whereType()
               .map((e) => JsonMap.from(e))
               .toList();
         }
@@ -1539,7 +1542,7 @@ void _onStartBackground(ServiceInstance service) async {
         if (showFeedback) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-                           content: Text('Salvo! Grade e equipe sincronizadas com o Site.'),
+              content: Text('Salvo! Grade e equipe sincronizadas com o Site.'),
             ),
           );
         }
@@ -1603,7 +1606,7 @@ void _onStartBackground(ServiceInstance service) async {
         final decoded = jsonDecode(pausesRes.body);
         if (decoded is List) {
           final listP = decoded
-              .whereType<Map>()
+              .whereType()
               .map((e) => JsonMap.from(e))
               .toList();
           if (mounted) setState(() => _pauses = listP);
@@ -1693,7 +1696,7 @@ void _onStartBackground(ServiceInstance service) async {
       final itemKeys = _allKeysForBooking(item);
       return !itemKeys.any((k) => keys.contains(k));
     }).toList();
-      
+
     if (mounted) {
       setState(() {
         _bookings = remaining;
@@ -1846,7 +1849,7 @@ void _onStartBackground(ServiceInstance service) async {
         _knownSignatures.add('fb:$fKey');
         loaded.add(item);
       }
-              await _publishOccupiedSlotsFromBookings(loaded);
+      await _publishOccupiedSlotsFromBookings(loaded);
 
       await prefs.setStringList(
         kPrefKnownBookingKeys,
@@ -1995,427 +1998,102 @@ void _onStartBackground(ServiceInstance service) async {
       if (!mounted) return;
       setState(() {
         _barbers = list;
-        final preservedIdx = 
-    _barbers.indexWhere((b) =>
-    _canonicalBarberKeyShared((b['name'] ?? 
-    '').toString()) ==
-    _canonicalBarberKeyShared(currentActiveName));
-             _selectedBarberTabIdx =
-                 preservedIdx >= 0 ? 
-   preservedIdx : 0;
-           });
-         } catch (e) {
-           debugPrint('Erro ao carregar barbeiros: $e');
-``.      Future<void> _saveService(JsonMap service) async {
-    final id = (service['id'] ?? '').toString().trim();
-    final payload = Map<String, dynamic>.from(service)..remove('id');
-    if (id.isEmpty) {
-      final newId = 'srv_${DateTime.now().millisecondsSinceEpoch}';
-      await _rtdbPut('/services/$newId.json', payload);
-    } else {
-      await _rtdbPut('/services/$id.json', payload);
-    }
-    await _fetchCatalog();
-    await _publishAllConfigToSite();
-  }
-
-  Future<void> _deleteService(String id) async {
-    await _rtdbDelete('/services/$id.json');
-    await _fetchCatalog();
-    await _publishAllConfigToSite();
-  }
-
-  Future<void> _savePlan(JsonMap plan) async {
-    final id = (plan['id'] ?? '').toString().trim();
-    final payload = Map<String, dynamic>.from(plan)..remove('id');
-    if (id.isEmpty) {
-      final newId = 'plan_${DateTime.now().millisecondsSinceEpoch}';
-      await _rtdbPut('/plans/$newId.json', payload);
-    } else {
-      await _rtdbPut('/plans/$id.json', payload);
-    }
-    await _fetchCatalog();
-    await _publishAllConfigToSite();
-  }
-
-  Future<void> _deletePlan(String id) async {
-    await _rtdbDelete('/plans/$id.json');
-    await _fetchCatalog();
-    await _publishAllConfigToSite();
-  }
-
-  Future<void> _savePause(JsonMap pause) async {
-    final id = (pause['id'] ?? '').toString();
-    final payload = Map<String, dynamic>.from(pause)..remove('id');
-    final list = List<JsonMap>.from(_pauses);
-    final idx = list.indexWhere((p) => (p['id'] ?? '').toString() == id);
-    if (idx >= 0) {
-      list[idx] = {'id': id, ...payload};
-    } else {
-      list.add({
-        'id': 'pause_${DateTime.now().millisecondsSinceEpoch}',
-        ...payload,
+        final preservedIdx = _barbers.indexWhere((b) =>
+            _canonicalBarberKeyShared((b['name'] ?? '').toString()) ==
+            _canonicalBarberKeyShared(currentActiveName));
+        _selectedBarberTabIdx = preservedIdx >= 0 ? preservedIdx : 0;
       });
+    } catch (_) {}
+  }
+
+  Future<void> _saveBarber({
+    JsonMap? existing,
+    required String name,
+    required String role,
+    required double commission,
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) return;
+    _savingBarber = true;
+    try {
+      final cleanRole = role.trim().isEmpty ? 'Barbeiro' : role.trim();
+      final cleanComm = commission.clamp(0.0, 100.0);
+
+      final id = (existing?['id'] ??
+              'brb_${_normalizeNameShared(cleanName).replaceAll(' ', '_')}_${DateTime.now().millisecondsSinceEpoch}')
+          .toString();
+
+      final payload = {
+        'id': id,
+        'name': cleanName,
+        'role': cleanRole,
+        'commission': cleanComm,
+        'active': true,
+        'updatedAt': DateTime.now().toIso8601String(),
+      };
+
+      await _rtdbPut('/barbers/$id.json', payload);
+
+      if (!mounted) return;
+      setState(() {
+        final idx = _barbers.indexWhere((e) =>
+            (e['id'] ?? '').toString() == id ||
+            _canonicalBarberKeyShared((e['name'] ?? '').toString()) ==
+                _canonicalBarberKeyShared(cleanName));
+        if (idx >= 0) {
+          _barbers[idx] = payload;
+        } else {
+          _barbers.add(payload);
+        }
+      });
+
+      await _publishAllConfigToSite(showFeedback: true);
+    } finally {
+      _savingBarber = false;
     }
-    setState(() => _pauses = list);
-    await _savePausesAndSync();
   }
 
-  Future<void> _deletePause(String id) async {
-    setState(() {
-      _pauses.removeWhere((p) => (p['id'] ?? '').toString() == id);
-    });
-    await _savePausesAndSync();
-  }
-
-  Future<void> _saveAllBarbers(List<JsonMap> barbers) async {
-    for (final b in barbers) {
-      await _saveBarber(b);
-    }
-  }
-
-  String _formatMoney(num value) => 'R\$ ${value.toStringAsFixed(2).replaceAll('.', ',')}';
-
-  double _asDouble(dynamic value) {
-    if (value is num) return value.toDouble();
-    return double.tryParse(
-          value.toString().replaceAll('R\$', '').replaceAll(',', '.').trim(),
-        ) ??
-        0;
-  }
-
-  int _asInt(dynamic value, [int fallback = 0]) {
-    if (value is int) return value;
-    return int.tryParse(value.toString()) ?? fallback;
-  }
-
-  DateTime? _bookingDate(Map b) =>
-      _parseDateShared(_extractBookingDateRaw(b));
-
-  String _bookingTime(Map b) =>
-      _normalizeTimeShared(_extractBookingTimeRaw(b));
-
-  int _bookingDuration(Map b) {
-    int dur = _asInt(b['duration'], 40);
-    if (b['items'] is List && (b['items'] as List).isNotEmpty) {
-      int sum = 0;
-      for (final it in (b['items'] as List).whereType<Map>()) {
-        sum += _asInt(it['duration'], 40);
+  Future<void> _deleteBarber(JsonMap barber) async {
+    final id = (barber['id'] ?? '').toString().trim();
+    final bName = (barber['name'] ?? 'Barbeiro').toString();
+    _savingBarber = true;
+    try {
+      if (id.isNotEmpty) {
+        await _rtdbDelete('/barbers/$id.json');
       }
-      if (sum > 0) dur = sum;
-    }
-    return dur > 0 ? dur : 40;
-  }
 
-  int _bookingStartMin(Map b) {
-    final t = _bookingTime(b);
-    final parts = t.split(':');
-    if (parts.length < 2) return -1;
-    return (_asInt(parts[0]) * 60) + _asInt(parts[1]);
-  }
+      if (!mounted) return;
+      setState(() {
+        _barbers.removeWhere((item) {
+          final sameId =
+              id.isNotEmpty && (item['id'] ?? '').toString().trim() == id;
+          final sameName =
+              _canonicalBarberKeyShared((item['name'] ?? '').toString()) ==
+                  _canonicalBarberKeyShared(bName);
+          return sameId || sameName;
+        });
+        if (_barbers.isEmpty) {
+          _barbers.add(JsonMap.from(kDefaultBarbers.first));
+        }
+        if (_selectedBarberTabIdx >= _barbers.length) {
+          _selectedBarberTabIdx = 0;
+        }
+      });
 
-  int _bookingEndMin(Map b) =>
-      _bookingStartMin(b) + _bookingDuration(b);
-
-  String _bookingStatus(Map b) =>
-      (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
-
-  bool _isCanceled(Map b) {
-    final st = _bookingStatus(b);
-    return st == 'cancelado' || st == 'cancelada';
-  }
-
-  bool _isCompleted(Map b) {
-    final st = _bookingStatus(b);
-    return st == 'concluido' ||
-        st == 'concluído' ||
-        st == 'finalizado' ||
-        st == 'atendido';
-  }
-
-  bool _isActiveBooking(Map b) => !_isCanceled(b);
-
-  String _bookingBarber(Map b) =>
-      _extractBookingBarberRaw(b).trim();
-
-  String _bookingClient(Map b) =>
-      _extractBookingClientName(b).trim();
-
-  String _bookingPhone(Map b) =>
-      _extractBookingClientPhone(b).trim();
-
-  double _bookingValue(Map b) {
-    if (b['total'] != null) return _asDouble(b['total']);
-    if (b['price'] != null) return _asDouble(b['price']);
-    if (b['value'] != null) return _asDouble(b['value']);
-    if (b['items'] is List) {
-      double sum = 0;
-      for (final it in (b['items'] as List).whereType<Map>()) {
-        sum += _asDouble(it['price'] ?? it['value'] ?? 0);
-      }
-      return sum;
-    }
-    return 0;
-  }
-
-  List<JsonMap> _bookingsForDate(DateTime date) {
-    return _bookings.where((b) {
-      final d = _bookingDate(b);
-      if (d == null) return false;
-      return d.year == date.year &&
-          d.month == date.month &&
-          d.day == date.day;
-    }).toList();
-  }
-
-  List<JsonMap> _activeBookingsForDate(DateTime date) {
-    return _bookingsForDate(date).where(_isActiveBooking).toList();
-  }
-
-  List<JsonMap> _completedBookingsForDate(DateTime date) {
-    return _bookingsForDate(date).where(_isCompleted).toList();
-  }
-          List<JsonMap> _bookingsForBarberAndDate(
-    String barber,
-    DateTime date,
-  ) {
-    final key = _canonicalBarberKeyShared(barber);
-    return _activeBookingsForDate(date).where((b) {
-      return _canonicalBarberKeyShared(_bookingBarber(b)) == key;
-    }).toList();
-  }
-
-  List<JsonMap> _completedBookingsForBarberAndDate(
-    String barber,
-    DateTime date,
-  ) {
-    final key = _canonicalBarberKeyShared(barber);
-    return _completedBookingsForDate(date).where((b) {
-      return _canonicalBarberKeyShared(_bookingBarber(b)) == key;
-    }).toList();
-  }
-
-  List<JsonMap> _bookingsForBarber(String barber) {
-    final key = _canonicalBarberKeyShared(barber);
-    return _bookings.where((b) {
-      return _canonicalBarberKeyShared(_bookingBarber(b)) == key;
-    }).toList();
-  }
-
-  List<JsonMap> _bookingsForClient(String client) {
-    final key = _normalizeNameShared(client);
-    return _bookings.where((b) {
-      return _normalizeNameShared(_bookingClient(b)) == key;
-    }).toList();
-  }
-
-  List<JsonMap> _plansForClient(String client, String phone) {
-    final p = _normalizePhone(phone);
-    final n = _normalizeNameShared(client);
-    return _planMembers.where((m) {
-      final mp = _normalizePhone((m['phone'] ?? '').toString());
-      final mn = _normalizeNameShared((m['clientName'] ?? '').toString());
-      return (p.isNotEmpty && p == mp) || (n.isNotEmpty && n == mn);
-    }).toList();
-  }
-
-  bool _isPlanActive(Map m) {
-    if (m['active'] == false) return false;
-    final exp = _parseDateShared((m['expiresAt'] ?? '').toString());
-    if (exp == null) return false;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    return !exp.isBefore(today);
-  }
-
-  int _daysUntilExpiry(Map m) {
-    final exp = _parseDateShared((m['expiresAt'] ?? '').toString());
-    if (exp == null) return 9999;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final expiry = DateTime(exp.year, exp.month, exp.day);
-    return expiry.difference(today).inDays;
-  }
-
-  double _sumBookings(List<JsonMap> list) {
-    return list.fold<double>(0, (sum, b) => sum + _bookingValue(b));
-  }
-
-  double _sumCompletedBookings(List<JsonMap> list) {
-    return _sumBookings(list.where(_isCompleted).toList());
-  }
-
-  Map<String, double> _revenueByBarber(List<JsonMap> list) {
-    final Map<String, double> result = {};
-    for (final b in list.where(_isCompleted)) {
-      final barber = _bookingBarber(b);
-      result[barber] = (result[barber] ?? 0) + _bookingValue(b);
-    }
-    return result;
-  }
-
-  Map<String, int> _countByBarber(List<JsonMap> list) {
-    final Map<String, int> result = {};
-    for (final b in list) {
-      final barber = _bookingBarber(b);
-      result[barber] = (result[barber] ?? 0) + 1;
-    }
-    return result;
-  }
-
-  DateTime _startOfWeek(DateTime d) {
-    return DateTime(d.year, d.month, d.day)
-        .subtract(Duration(days: d.weekday - 1));
-  }
-
-  DateTime _startOfMonth(DateTime d) => DateTime(d.year, d.month, 1);
-
-  DateTime _endOfMonth(DateTime d) => DateTime(d.year, d.month + 1, 0);
-
-  List<DateTime> _daysInRange(DateTime start, DateTime end) {
-    final List<DateTime> days = [];
-    for (DateTime d = start;
-        !d.isAfter(end);
-        d = d.add(const Duration(days: 1))) {
-      days.add(d);
-    }
-    return days;
-  }
-
-  List<JsonMap> _bookingsInRange(DateTime start, DateTime end) {
-    return _bookings.where((b) {
-      final d = _bookingDate(b);
-      if (d == null) return false;
-      final day = DateTime(d.year, d.month, d.day);
-      return !day.isBefore(start) && !day.isAfter(end);
-    }).toList();
-  }
-
-  List<JsonMap> _completedInRange(DateTime start, DateTime end) {
-    return _bookingsInRange(start, end).where(_isCompleted).toList();
-  }
-
-  DateTime _accountingStartDate() {
-    final now = DateTime.now();
-    switch (_accountingPeriodFilter) {
-      case 'semanal':
-        return _startOfWeek(now);
-      case 'mensal':
-        return _startOfMonth(now);
-      case 'anual':
-        return DateTime(now.year, 1, 1);
-      default:
-        return DateTime(now.year, now.month, now.day);
+      await _publishAllConfigToSite(showFeedback: true);
+    } finally {
+      _savingBarber = false;
     }
   }
 
-  DateTime _accountingEndDate() {
-    final now = DateTime.now();
-    switch (_accountingPeriodFilter) {
-      case 'semanal':
-        return _startOfWeek(now).add(const Duration(days: 6));
-      case 'mensal':
-        return _endOfMonth(now);
-      case 'anual':
-        return DateTime(now.year, 12, 31);
-      default:
-        return DateTime(now.year, now.month, now.day);
-    }
-  }
+  DateTime? _parseDateString(String raw) => _parseDateShared(raw);
 
-  List<JsonMap> _accountingBookings() {
-    final list = _bookingsInRange(
-      _accountingStartDate(),
-      _accountingEndDate(),
-    );
-    return _onlyCompletedInAccounting
-        ? list.where(_isCompleted).toList()
-        : list;
-  }
-        Map<String, double> _accountingByBarber() {
-    return _revenueByBarber(_accountingBookings());
-  }
+  String _formatDateBR(DateTime dt) => _formatDateBRShared(dt);
 
-  double _accountingTotal() => _sumBookings(_accountingBookings());
-
-  double _accountingCompletedTotal() =>
-      _sumCompletedBookings(_accountingBookings());
-
-  List<JsonMap> _barberReportBookings(String barber) {
-    final now = DateTime.now();
-    DateTime start;
-    DateTime end;
-    switch (_barberReportPeriod) {
-      case 'semanal':
-        start = _startOfWeek(now);
-        end = start.add(const Duration(days: 6));
-        break;
-      case 'anual':
-        start = DateTime(now.year, 1, 1);
-        end = DateTime(now.year, 12, 31);
-        break;
-      default:
-        start = _startOfMonth(now);
-        end = _endOfMonth(now);
-    }
-    return _bookingsInRange(start, end)
-        .where((b) =>
-            _canonicalBarberKeyShared(_bookingBarber(b)) ==
-            _canonicalBarberKeyShared(barber))
-        .toList();
-  }
-
-  double _barberReportRevenue(String barber) {
-    return _sumCompletedBookings(_barberReportBookings(barber));
-  }
-
-  int _barberReportCount(String barber) {
-    return _barberReportBookings(barber).length;
-  }
-
-  double _barberCommissionPercent(Map barber) {
-    return _asDouble(
-      barber['commission'] ?? barber['commissionPercent'] ?? 50,
-    );
-  }
-
-  double _barberCommissionValue(String barberName) {
-    final barber = _barbers.firstWhere(
-      (b) =>
-          _canonicalBarberKeyShared((b['name'] ?? '').toString()) ==
-          _canonicalBarberKeyShared(barberName),
-      orElse: () => {},
-    );
-    final percent = _barberCommissionPercent(barber);
-    return _barberReportRevenue(barberName) * percent / 100;
-  }
-
-  double _barberShopValue(String barberName) {
-    return _barberReportRevenue(barberName) -
-        _barberCommissionValue(barberName);
-  }
-
-  String _formatDate(DateTime d) => _formatDateBRShared(d);
-
-  String _formatDateLong(DateTime d) {
-    const months = [
-      'Janeiro',
-      'Fevereiro',
-      'Março',
-      'Abril',
-      'Maio',
-      'Junho',
-      'Julho',
-      'Agosto',
-      'Setembro',
-      'Outubro',
-      'Novembro',
-      'Dezembro',
-    ];
-    return '${d.day} de ${months[d.month - 1]} de ${d.year}';
-  }
-
-  String _weekdayName(int weekday) {
+  String _weekdayFullName(DateTime dt) {
+    final key = _expedienteKeyForDate(dt);
+    final name = (_expediente[key]?['name'] ?? '').toString();
+    if (name.isNotEmpty) return name;
     const names = [
       'Segunda',
       'Terça',
@@ -2425,342 +2103,545 @@ void _onStartBackground(ServiceInstance service) async {
       'Sábado',
       'Domingo',
     ];
-    return names[weekday - 1];
+    return names[(dt.weekday - 1).clamp(0, 6)];
   }
 
-  String _formatTimeFromMin(int minutes) {
-    final h = (minutes ~/ 60).toString().padLeft(2, '0');
-    final m = (minutes % 60).toString().padLeft(2, '0');
+  JsonMap? _findPlanMember({
+    String? clientName,
+    String? clientPhone,
+  }) {
+    final normPhone = _normalizePhone(clientPhone ?? '');
+    final cleanName = _normalizeNameShared(clientName ?? '');
+
+    for (final m in _planMembers) {
+      final mPhone = _normalizePhone((m['phone'] ?? '').toString());
+      final mName = _normalizeNameShared((m['clientName'] ?? '').toString());
+
+      if (normPhone.isNotEmpty && mPhone.isNotEmpty && normPhone == mPhone) {
+        return m;
+      }
+      if (cleanName.isNotEmpty && mName.isNotEmpty && cleanName == mName) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  bool _isPlanMemberValid(Map member) {
+    if (member['active'] == false) return false;
+    final expDt = _parseDateString((member['expiresAt'] ?? '').toString());
+    if (expDt == null) return true;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expiry = DateTime(expDt.year, expDt.month, expDt.day);
+    return !expiry.isBefore(today);
+  }
+
+  List<JsonMap> _allowedCatalogOptions({
+    String? clientName,
+    String? clientPhone,
+  }) {
+    final member = _findPlanMember(
+      clientName: clientName,
+      clientPhone: clientPhone,
+    );
+
+    if (member != null) {
+      if (_isPlanMemberValid(member)) {
+        final assignedPlanName =
+            _normalizeNameShared((member['planName'] ?? '').toString());
+        final List<JsonMap> planOnly = [];
+
+        for (final p in _plans) {
+          if (p['active'] == false) continue;
+          final pName = (p['name'] ?? '').toString();
+          final pNorm = _normalizeNameShared(pName);
+          if (assignedPlanName.isEmpty ||
+              pNorm == assignedPlanName ||
+              pNorm.contains(assignedPlanName) ||
+              assignedPlanName.contains(pNorm)) {
+            planOnly.add({
+              'id': (p['id'] ?? '').toString(),
+              'name': pName,
+              'price': _parseMoneyValueShared(p['price']),
+              'duration': int.tryParse('${p['duration'] ?? 40}') ?? 40,
+              'isPlan': true,
+              'sessionsPerMonth':
+                  int.tryParse('${p['sessionsPerMonth'] ?? 4}') ?? 4,
+              'mode': 'plan_only',
+            });
+          }
+        }
+
+        if (planOnly.isNotEmpty) return planOnly;
+
+        return [
+          {
+            'id': (member['planId'] ?? '').toString(),
+            'name': (member['planName'] ?? 'Plano Mensal').toString(),
+            'price': _parseMoneyValueShared(member['planPrice']),
+            'duration': int.tryParse('${member['duration'] ?? 40}') ?? 40,
+            'isPlan': true,
+            'sessionsPerMonth':
+                int.tryParse('${member['sessionsPerMonth'] ?? 4}') ?? 4,
+            'mode': 'plan_only',
+          }
+        ];
+      } else {
+        final List<JsonMap> avulsosOnly = [];
+        for (final s in _services) {
+          if (s['active'] == false) continue;
+          avulsosOnly.add({
+            'id': (s['id'] ?? '').toString(),
+            'name': (s['name'] ?? '').toString(),
+            'price': _parseMoneyValueShared(s['price']),
+            'duration': int.tryParse('${s['duration'] ?? 30}') ?? 30,
+            'isPlan': false,
+            'sessionsPerMonth': 1,
+            'mode': 'expired_avulso_only',
+          });
+        }
+        return avulsosOnly;
+      }
+    }
+
+    final List<JsonMap> all = [];
+    for (final s in _services) {
+      if (s['active'] == false) continue;
+      all.add({
+        'id': (s['id'] ?? '').toString(),
+        'name': (s['name'] ?? '').toString(),
+        'price': _parseMoneyValueShared(s['price']),
+        'duration': int.tryParse('${s['duration'] ?? 30}') ?? 30,
+        'isPlan': false,
+        'sessionsPerMonth': 1,
+        'mode': 'normal',
+      });
+    }
+    for (final p in _plans) {
+      if (p['active'] == false) continue;
+      all.add({
+        'id': (p['id'] ?? '').toString(),
+        'name': (p['name'] ?? '').toString(),
+        'price': _parseMoneyValueShared(p['price']),
+        'duration': int.tryParse('${p['duration'] ?? 40}') ?? 40,
+        'isPlan': true,
+        'sessionsPerMonth': int.tryParse('${p['sessionsPerMonth'] ?? 4}') ?? 4,
+        'mode': 'normal',
+      });
+    }
+    return all;
+  }
+
+  int? _timeToMinutes(String raw) {
+    final cleanInput = raw.trim().replaceAll(RegExp(r'[hH]'), ':');
+    final match = RegExp(r'(\d{1,2}:\d{2})').firstMatch(cleanInput);
+    final clean = match != null ? match.group(1)! : cleanInput;
+    if (clean.isEmpty) return null;
+    final parts = clean.split(':');
+    if (parts.length < 2) return null;
+    final h = int.tryParse(parts[0].trim());
+    final m = int.tryParse(parts[1].trim());
+    if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) {
+      return null;
+    }
+    return h * 60 + m;
+  }
+
+  String _minutesToTime(int mins) {
+    final clamped = mins.clamp(0, 23 * 60 + 59);
+    final h = (clamped ~/ 60).toString().padLeft(2, '0');
+    final m = (clamped % 60).toString().padLeft(2, '0');
     return '$h:$m';
   }
 
-  bool _isWithinExpediente(DateTime date, int startMin, int endMin) {
-    final d = date.weekday.toString() == '7' ? '0' : date.weekday.toString();
-    final info = _expediente[d] ?? {};
-    if (info['active'] == false) return false;
-
-    final ranges = [
-      [
-        _sharedTimeToMin(info['t1Inicio'] ?? '09:00'),
-        _sharedTimeToMin(info['t1Fim'] ?? '12:00'),
-      ],
-      [
-        _sharedTimeToMin(info['t2Inicio'] ?? '14:00'),
-        _sharedTimeToMin(info['t2Fim'] ?? '19:00'),
-      ],
-    ];
-
-    return ranges.any((r) => startMin >= r[0] && endMin <= r[1]);
+  String _expedienteKeyForDate(DateTime dt) {
+    if (dt.weekday == DateTime.sunday) return '0';
+    return dt.weekday.toString();
   }
 
-  bool _overlapsPause(DateTime date, int startMin, int endMin) {
-    for (final p in _pauses) {
-      if (p['active'] == false) continue;
-      final pDate = (p['date'] ?? '').toString();
-      final pDateNorm = _normalizeDateShared(pDate);
-      if (pDateNorm != _formatDate(date)) continue;
-      final pStart = _sharedTimeToMin(p['startTime'] ?? '');
-      final pEnd = _sharedTimeToMin(p['endTime'] ?? '');
-      if (pStart < 0 || pEnd < 0) continue;
-      if (startMin < pEnd && endMin > pStart) return true;
+  int _bookingDurationMinutes(Map b) {
+    if (b['items'] is List && (b['items'] as List).isNotEmpty) {
+      int total = 0;
+      for (final it in (b['items'] as List).whereType()) {
+        total += int.tryParse('${it['duration'] ?? 30}') ?? 30;
+      }
+      if (total > 0) return total;
     }
-    return false;
-  }
-          bool _hasBookingConflict(
-    String barber,
-    DateTime date,
-    int startMin,
-    int endMin, {
-    String? ignoreBookingKey,
-  }) {
-    final key = _canonicalBarberKeyShared(barber);
-    for (final b in _activeBookingsForDate(date)) {
-      if (_canonicalBarberKeyShared(_bookingBarber(b)) != key) continue;
-      final bKey = (b['firebaseKey'] ?? '').toString();
-      if (ignoreBookingKey != null && bKey == ignoreBookingKey) continue;
-      final bStart = _bookingStartMin(b);
-      final bEnd = _bookingEndMin(b);
-      if (bStart < endMin && bEnd > startMin) return true;
-    }
-    return false;
-  }
+    final directDur = int.tryParse('${b['duration'] ?? 0}') ?? 0;
+    if (directDur > 0) return directDur;
 
-  List<int> _availableStartMinutes(
-    String barber,
-    DateTime date,
-    int duration,
-  ) {
-    final List<int> result = [];
-    final d = date.weekday == 7 ? '0' : date.weekday.toString();
-    final info = _expediente[d] ?? {};
-    if (info['active'] == false) return result;
-
-    final ranges = [
-      [
-        _sharedTimeToMin(info['t1Inicio'] ?? '09:00'),
-        _sharedTimeToMin(info['t1Fim'] ?? '12:00'),
-      ],
-      [
-        _sharedTimeToMin(info['t2Inicio'] ?? '14:00'),
-        _sharedTimeToMin(info['t2Fim'] ?? '19:00'),
-      ],
-    ];
-
-    for (final range in ranges) {
-      final start = range[0];
-      final end = range[1];
-      if (start < 0 || end <= start) continue;
-
-      for (int minute = start; minute + duration <= end; minute += 5) {
-        final slotEnd = minute + duration;
-        if (_overlapsPause(date, minute, slotEnd)) continue;
-        if (_hasBookingConflict(barber, date, minute, slotEnd)) continue;
-        result.add(minute);
+    final srvName = _normalizeNameShared(
+        (b['serviceName'] ?? b['service'] ?? '').toString());
+    if (srvName.isNotEmpty) {
+      for (final s in [..._services, ..._plans]) {
+        if (_normalizeNameShared((s['name'] ?? '').toString()) == srvName) {
+          return int.tryParse('${s['duration'] ?? 40}') ?? 40;
+        }
       }
     }
-    return result;
+    return 40;
   }
 
-  Future<void> _showBookingDetails(Map booking) async {
-    final client = _bookingClient(booking);
-    final phone = _bookingPhone(booking);
-    final date = _bookingDate(booking);
-    final time = _bookingTime(booking);
-    final barber = _bookingBarber(booking);
-    final duration = _bookingDuration(booking);
-    final value = _bookingValue(booking);
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF171719),
-        title: const Text(
-          'Detalhes do agendamento',
-          style: TextStyle(color: Color(0xFFD4AF37)),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _detailLine('Cliente', client),
-              _detailLine('Telefone', phone),
-              _detailLine('Data', date == null ? '—' : _formatDate(date)),
-              _detailLine('Horário', time),
-              _detailLine('Barbeiro', barber),
-              _detailLine('Duração', '$duration minutos'),
-              _detailLine('Valor', _formatMoney(value)),
-              _detailLine('Status', _bookingStatus(booking)),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Fechar'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _deleteBookingAndFreeSiteSlot(booking);
-            },
-            child: const Text(
-              'Excluir agendamento',
-              style: TextStyle(color: Colors.redAccent),
-            ),
-          ),
-        ],
-      ),
-    );
+  bool _sameBarberName(String? a, String? b) {
+    final x = _canonicalBarberKeyShared(a ?? '');
+    final y = _canonicalBarberKeyShared(b ?? '');
+    if (x.isEmpty || y.isEmpty) return true;
+    return x == y;
   }
 
-  Widget _detailLine(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 90,
-            child: Text(
-              '$label:',
-              style: const TextStyle(
-                color: Colors.white60,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value.isEmpty ? '—' : value,
-              style: const TextStyle(color: Colors.white),
-            ),
-          ),
-        ],
-      ),
-    );
+  bool _isSameDay(DateTime? a, DateTime b) {
+    if (a == null) return false;
+    return a.year == b.year && a.month == b.month && a.day == b.day;
   }
 
-  Widget _goldButton({
-    required String label,
-    required VoidCallback onPressed,
-    IconData? icon,
+  bool _hasBookingConflict({
+    required DateTime day,
+    required int startMin,
+    required int durationMin,
+    required String barberName,
+    String? ignoreBookingKey,
   }) {
-    return ElevatedButton.icon(
-      onPressed: onPressed,
-      icon: icon == null ? const SizedBox.shrink() : Icon(icon),
-      label: Text(label),
-      style: ElevatedButton.styleFrom(
-        backgroundColor: const Color(0xFFD4AF37),
-        foregroundColor: Colors.black,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-        ),
-      ),
-    );
+    final int endMin = startMin + durationMin;
+
+    for (final b in _bookings) {
+      final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
+      if (st == 'cancelado' || st == 'cancelada') continue;
+
+      if (ignoreBookingKey != null &&
+          ignoreBookingKey.isNotEmpty &&
+          _allKeysForBooking(b).contains(ignoreBookingKey)) {
+        continue;
+      }
+
+      final bDt = _parseBookingDate(b);
+      if (bDt == null || !_isSameDay(bDt, day)) continue;
+
+      if (!_sameBarberName(_extractBookingBarberRaw(b), barberName)) {
+        continue;
+      }
+
+      final bStart = _timeToMinutes(_extractBookingTimeRaw(b));
+      if (bStart == null) continue;
+      final bEnd = bStart + _bookingDurationMinutes(b);
+
+      if (startMin < bEnd && endMin > bStart) {
+        return true;
+      }
+    }
+    return false;
   }
-       Widget _sectionTitle(String title, {String? subtitle}) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12, top: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: Color(0xFFD4AF37),
-              fontSize: 19,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          if (subtitle != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                subtitle,
-                style: const TextStyle(color: Colors.white60, fontSize: 12),
+
+  double _lookupPriceByServiceName(String rawName) {
+    final norm = _normalizeNameShared(rawName);
+    if (norm.isEmpty) return 0.0;
+
+    for (final s in _services) {
+      final sn = _normalizeNameShared((s['name'] ?? '').toString());
+      if (sn == norm || (sn.isNotEmpty && (sn.contains(norm) || norm.contains(sn)))) {
+        final p = _parseMoneyValueShared(s['price']);
+        if (p > 0) return p;
+      }
+    }
+    for (final pItem in _plans) {
+      final pn = _normalizeNameShared((pItem['name'] ?? '').toString());
+      if (pn == norm || (pn.isNotEmpty && (pn.contains(norm) || norm.contains(pn)))) {
+        final pr = _parseMoneyValueShared(pItem['price']);
+        final sess = int.tryParse('${pItem['sessionsPerMonth'] ?? 4}') ?? 4;
+        if (pr > 0) return pr / (sess <= 0 ? 4 : sess);
+      }
+    }
+
+    if (norm.contains('cabelo') && norm.contains('barba')) return 65.0;
+    if (norm.contains('platinado') || norm.contains('luzes')) return 100.0;
+    if (norm.contains('maquina') || norm.contains('pente')) return 35.0;
+    if (norm.contains('cabelo') ||
+        norm.contains('corte') ||
+        norm.contains('degrade') ||
+        norm.contains('disfarcado')) {
+      return 40.0;
+    }
+    if (norm.contains('barba')) return 30.0;
+    if (norm.contains('pigment')) return 15.0;
+    if (norm.contains('pe')) return 10.0;
+    if (norm.contains('sobrancelha')) return 8.0;
+
+    return 40.0;
+  }
+
+  double _getBarberCommissionPct(String? barberName) {
+    final target = _canonicalBarberKeyShared(barberName ?? '');
+    if (target.isNotEmpty) {
+      for (final b in _barbers) {
+        final bName = _canonicalBarberKeyShared((b['name'] ?? '').toString());
+        if (bName == target) {
+          final val = _parseMoneyValueShared(b['commission'] ?? 50.0);
+          return val.clamp(0.0, 100.0);
+        }
+      }
+    }
+    return 50.0;
+  }
+
+  double _calcReceitaItem(Map item) {
+    double price = _parseMoneyValueShared(item['price'] ?? item['valor'] ?? 0);
+    if (price <= 0 && item['name'] != null) {
+      price = _lookupPriceByServiceName(item['name'].toString());
+    }
+    final bool isPlan = item['isPlan'] == true;
+    final int sessions = int.tryParse('${item['sessionsPerMonth'] ?? 4}') ?? 4;
+    return isPlan ? (price / (sessions <= 0 ? 4 : sessions)) : price;
+  }
+
+  double _calcBookingValue(Map b) {
+    double sum = 0;
+    final items = b['items'];
+    if (items is List) {
+      for (final it in items.whereType()) {
+        sum += _calcReceitaItem(it);
+      }
+    }
+    if (sum <= 0) {
+      for (final k in ['price', 'total', 'valor', 'amount', 'servicePrice']) {
+        final v = _parseMoneyValueShared(b[k]);
+        if (v > 0) {
+          sum = v;
+          break;
+        }
+      }
+    }
+    if (sum <= 0) {
+      final srvText =
+          (b['serviceName'] ?? b['service'] ?? b['servico'] ?? '').toString();
+      sum = _lookupPriceByServiceName(srvText);
+    }
+    return sum;
+  }
+
+  double _calcBookingCommission(Map b) {
+    final pct = _getBarberCommissionPct(_extractBookingBarberRaw(b));
+    return _calcBookingValue(b) * (pct / 100.0);
+  }
+
+  double _calcBookingShopNet(Map b) {
+    final total = _calcBookingValue(b);
+    final barberShare = _calcBookingCommission(b);
+    return (total - barberShare).clamp(0.0, double.infinity);
+  }
+
+  bool _isCompletedStatus(Map b) {
+    final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
+    return st == 'concluído' || st == 'concluido';
+  }
+
+  DateTime? _parseBookingDate(Map b) {
+    final rawDate = _extractBookingDateRaw(b);
+    if (rawDate.isNotEmpty) {
+      final parsed = _parseDateString(rawDate);
+      if (parsed != null) return parsed;
+    }
+    final created = (b['createdAt'] ?? '').toString().trim();
+    if (created.isNotEmpty) {
+      final parsed = DateTime.tryParse(created);
+      if (parsed != null) {
+        return DateTime(parsed.year, parsed.month, parsed.day);
+      }
+    }
+    return null;
+  }
+
+  bool _matchesPeriod(Map b, String period) {
+    final dt = _parseBookingDate(b);
+    if (dt == null) return true;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    if (period == 'diario') {
+      return dt.year == today.year &&
+          dt.month == today.month &&
+          dt.day == today.day;
+    }
+    if (period == 'mensal') {
+      return dt.year == today.year && dt.month == today.month;
+    }
+    final weekStart = today.subtract(const Duration(days: 6));
+    final weekEnd = today.add(const Duration(days: 1));
+    return !dt.isBefore(weekStart) && dt.isBefore(weekEnd);
+  }
+
+  bool _shouldCountBooking(Map b, {bool onlyCompleted = true}) {
+    final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
+    if (st == 'cancelado' ||
+        st == 'cancelada' ||
+        st == 'não concluído' ||
+        st == 'nao concluido') {
+      return false;
+    }
+    if (onlyCompleted) {
+      return st == 'concluído' || st == 'concluido';
+    }
+    return true;
+  }
+
+  JsonMap _periodFinancialSummary(
+    String period, {
+    bool onlyCompleted = true,
+  }) {
+    double faturamento = 0;
+    double comissao = 0;
+    double barbearia = 0;
+    int count = 0;
+    for (final b in _bookings) {
+      if (!_shouldCountBooking(b, onlyCompleted: onlyCompleted)) continue;
+      if (!_matchesPeriod(b, period)) continue;
+      final r = _calcBookingValue(b);
+      final c = _calcBookingCommission(b);
+      final l = (r - c).clamp(0.0, double.infinity);
+      faturamento += r;
+      comissao += c;
+      barbearia += l;
+      count++;
+    }
+    return {
+      'faturamento': faturamento,
+      'comissao': comissao,
+      'barbearia': barbearia,
+      'count': count,
+    };
+  }
+
+  List<String> _allKeysForBooking(Map b) {
+    final list = <String>[];
+    final mainKey = (b['firebaseKey'] ?? '').toString();
+    if (mainKey.isNotEmpty) list.add(mainKey);
+    if (b['_mergedFirebaseKeys'] is List) {
+      for (final mk in (b['_mergedFirebaseKeys'] as List)) {
+        if (mk.toString().isNotEmpty) list.add(mk.toString());
+      }
+    }
+    return list.toSet().toList();
+  }
+
+  Future<void> _patchBookingKeys(
+    List<String> keys,
+    JsonMap patch,
+  ) async {
+    final cleanKeys = keys.where((k) => k.isNotEmpty).toSet().toList();
+    if (cleanKeys.isEmpty) return;
+
+    final primaryKey = cleanKeys.first;
+    await _rtdbPatch('/bookings/$primaryKey.json', patch);
+
+    if (cleanKeys.length > 1) {
+      for (final extraKey in cleanKeys.skip(1)) {
+        await _rtdbDelete('/bookings/$extraKey.json');
+      }
+    }
+    await _publishAllConfigToSite();
+  }
+
+  String _buildServiceSummary(Map b) {
+    final List<String> srvNames = [];
+    if (b['items'] is List) {
+      for (final it in (b['items'] as List).whereType()) {
+        if (it['name'] != null) {
+          srvNames.add(it['name'].toString());
+        }
+      }
+    }
+    if (srvNames.isNotEmpty) return srvNames.join(' + ');
+    final fallback = (b['serviceName'] ?? b['service'] ?? '').toString().trim();
+    return fallback.isEmpty ? 'Cabelo Disfarçado / Degradê' : fallback;
+  }
+
+  Future<void> _openWhatsApp(Map b, {bool rescheduled = false}) async {
+    final client = _extractBookingClientName(b);
+    final dateLbl = _extractBookingDateRaw(b);
+    final timeLbl = _extractBookingTimeRaw(b);
+    final barber = _extractBookingBarberRaw(b);
+    final srvSummary = _buildServiceSummary(b);
+
+    final rawPhone =
+        _extractBookingClientPhone(b).replaceAll(RegExp(r'\D'), '');
+
+    String normalizedPhone = rawPhone;
+    if (normalizedPhone.length >= 10 && !normalizedPhone.startsWith('55')) {
+      normalizedPhone = '55$normalizedPhone';
+    }
+
+    final reminderText = rescheduled
+        ? 'Olá $client! Seu horário na *Barbearia Mr Jone* foi atualizado para *$dateLbl* às *$timeLbl* ($srvSummary com *$barber*). Estamos à disposição!'
+        : 'Olá $client! Lembrete da *Barbearia Mr Jone*: seu horário está marcado para *$dateLbl* às *$timeLbl* ($srvSummary com *$barber*). Estamos à sua espera!';
+
+    final encodedMsg = Uri.encodeComponent(reminderText);
+    final Uri waUri = normalizedPhone.length >= 12
+        ? Uri.parse(
+            'https://api.whatsapp.com/send?phone=$normalizedPhone&text=$encodedMsg')
+        : Uri.parse('https://api.whatsapp.com/send?text=$encodedMsg');
+
+    try {
+      await launchUrl(waUri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_unlocked) {
+      return Scaffold(
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 400),
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: const Color(0xFF141417),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0x55D4AF37)),
               ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _statCard(String title, String value, {IconData? icon}) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF18181B),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF343438)),
-      ),
-      child: Row(
-        children: [
-          if (icon != null) ...[
-            Icon(icon, color: const Color(0xFFD4AF37), size: 25),
-            const SizedBox(width: 10),
-          ],
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(color: Colors.white60, fontSize: 12),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  value,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _panel({required Widget child}) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF151517),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF303034)),
-      ),
-      child: child,
-    );
-  }
-
-  Widget _emptyState(String message) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Text(
-          message,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white54),
-        ),
-      ),
-    );
-  }
-
-  Widget _loginScreen() {
-    return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: _panel(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
-                    Icons.content_cut,
-                    size: 55,
-                    color: Color(0xFFD4AF37),
-                  ),
+                  const Icon(Icons.content_cut,
+                      size: 48, color: Color(0xFFD4AF37)),
                   const SizedBox(height: 12),
                   const Text(
                     'BARBEARIA MR JONE',
                     style: TextStyle(
-                      color: Color(0xFFD4AF37),
-                      fontSize: 22,
+                      fontSize: 20,
                       fontWeight: FontWeight.bold,
+                      color: Color(0xFFF3D97E),
+                      letterSpacing: 1.2,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Painel de Gestão',
-                    style: TextStyle(color: Colors.white60),
-                  ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
                   TextField(
                     controller: _passController,
                     obscureText: true,
+                    keyboardType: TextInputType.number,
                     onSubmitted: (_) => _checkPass(),
-                    decoration: const InputDecoration(
-                      labelText: 'Palavra-passe',
-                      prefixIcon: Icon(Icons.lock_outline),
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      labelText: 'Palavra-passe Admin',
+                      prefixIcon: const Icon(Icons.lock_outline,
+                          color: Color(0xFFD4AF37)),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
-                    child: _goldButton(
-                      label: 'Entrar',
-                      icon: Icons.login,
+                    height: 46,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFD4AF37),
+                        foregroundColor: Colors.black,
+                      ),
                       onPressed: _checkPass,
+                      child: const Text('ENTRAR NA GESTÃO',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
                     ),
                   ),
                 ],
@@ -2768,521 +2649,1468 @@ void _onStartBackground(ServiceInstance service) async {
             ),
           ),
         ),
+      );
+    }
+
+    final List<Widget> tabs = [
+      _buildAgendaAndAccountingTab(),
+      _buildCatalogTab(),
+      _buildExpedienteTab(),
+      _buildClientsAndPlansTab(),
+      _buildBarbersTab(),
+      _buildSettingsTab(),
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF141417),
+        title: const Text(
+          'MR JONE • GESTÃO COMPLETA',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.bold,
+            color: Color(0xFFF3D97E),
+          ),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh, color: Color(0xFFD4AF37)),
+            onPressed: _syncAll,
+          ),
+        ],
+      ),
+      body: IndexedStack(index: _tabIndex, children: tabs),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _tabIndex,
+        onTap: (idx) => setState(() => _tabIndex = idx),
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: const Color(0xFF141417),
+        selectedItemColor: const Color(0xFFD4AF37),
+        unselectedItemColor: Colors.white60,
+        selectedFontSize: 11,
+        unselectedFontSize: 10,
+        items: const [
+          BottomNavigationBarItem(
+              icon: Icon(Icons.calendar_view_day), label: 'Agenda/Caixa'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.attach_money), label: 'Preços'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.access_time), label: 'Horários'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.card_membership), label: 'Planos/Cli'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.people), label: 'Barbeiros'),
+          BottomNavigationBarItem(
+              icon: Icon(Icons.settings), label: 'Ajustes'),
+        ],
       ),
     );
   }
 
-  Widget _dashboardTab() {
-    final today = DateTime.now();
-    final todayBookings = _activeBookingsForDate(today);
-    final completed = _completedBookingsForDate(today);
-    final revenue = _sumCompletedBookings(completed);
-    final pending = todayBookings.where((b) => !_isCompleted(b)).length;
-
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _sectionTitle(
-          'Visão geral',
-          subtitle: _formatDateLong(today),
-        ),
-        GridView.count(
-          crossAxisCount: 2,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisSpacing: 10,
-          mainAxisSpacing: 10,
-          childAspectRatio: 1.7,
-          children: [
-            _statCard(
-              'Agendamentos hoje',
-              '${todayBookings.length}',
-              icon: Icons.calendar_month,
-            ),
-            _statCard(
-              'Concluídos',
-              '${completed.length}',
-              icon: Icons.check_circle_outline,
-            ),
-            _statCard(
-              'Pendentes',
-              '$pending',
-              icon: Icons.schedule,
-            ),
-            _statCard(
-              'Faturamento',
-              _formatMoney(revenue),
-              icon: Icons.payments_outlined,
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        _panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Atalhos',
-                style: TextStyle(
-                  color: Color(0xFFD4AF37),
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _goldButton(
-                    label: 'Atualizar dados',
-                    icon: Icons.refresh,
-                    onPressed: _syncAll,
-                  ),
-                  _goldButton(
-                    label: 'Ver agenda',
-                    icon: Icons.calendar_today,
-                    onPressed: () => setState(() => _tabIndex = 1),
-                  ),
-                  _goldButton(
-                    label: 'Clientes',
-                    icon: Icons.people,
-                    onPressed: () => setState(() => _tabIndex = 3),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-        
-     Widget _bookingCard(JsonMap booking) {
-    final client = _bookingClient(booking);
-    final date = _bookingDate(booking);
-    final time = _bookingTime(booking);
-    final barber = _bookingBarber(booking);
-    final duration = _bookingDuration(booking);
-    final value = _bookingValue(booking);
-    final status = _bookingStatus(booking);
-    final completed = _isCompleted(booking);
-
-    return Card(
-      color: const Color(0xFF19191C),
-      margin: const EdgeInsets.only(bottom: 9),
-      shape: RoundedRectangleBorder(
+  Widget _buildHeaderBanner() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1A1915),
         borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: completed
-              ? Colors.green.withOpacity(0.4)
-              : const Color(0xFF343438),
-        ),
+        border: Border.all(color: const Color(0x44D4AF37)),
       ),
-      child: Padding(
+      child: Row(
+        children: [
+          const Icon(Icons.sync, size: 16, color: Color(0xFFD4AF37)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _statusMsg,
+              style: const TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAgendaAndAccountingTab() {
+    final diario = _periodFinancialSummary('diario',
+        onlyCompleted: _onlyCompletedInAccounting);
+    final semanal = _periodFinancialSummary('semanal',
+        onlyCompleted: _onlyCompletedInAccounting);
+    final mensal = _periodFinancialSummary('mensal',
+        onlyCompleted: _onlyCompletedInAccounting);
+
+    final accountingFilteredBookings = _bookings.where((b) {
+      if (!_shouldCountBooking(b, onlyCompleted: _onlyCompletedInAccounting)) {
+        return false;
+      }
+      return _matchesPeriod(b, _accountingPeriodFilter);
+    }).toList();
+
+    return RefreshIndicator(
+      onRefresh: _syncAll,
+      child: ListView(
         padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    client.isEmpty ? 'Cliente' : client,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: completed
-                        ? Colors.green.withOpacity(0.2)
-                        : const Color(0xFFD4AF37).withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    status.toUpperCase(),
-                    style: TextStyle(
-                      color: completed
-                          ? Colors.greenAccent
-                          : const Color(0xFFD4AF37),
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
+        children: [
+          _buildHeaderBanner(),
+          _buildScheduleGridSection(),
+          Card(
+            color: const Color(0xFF141417),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0x44D4AF37)),
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 14,
-              runSpacing: 6,
-              children: [
-                _smallInfo(Icons.calendar_today,
-                    date == null ? '—' : _formatDate(date)),
-                _smallInfo(Icons.access_time, time),
-                _smallInfo(Icons.person_outline, barber),
-                _smallInfo(Icons.timelapse, '$duration min'),
-                _smallInfo(Icons.payments_outlined, _formatMoney(value)),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => _showBookingDetails(booking),
-                    child: const Text('Detalhes'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: PopupMenuButton<String>(
-                    onSelected: (v) => _changeBookingStatus(booking, v),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
-                        value: 'confirmado',
-                        child: Text('Confirmado'),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'DIVISÃO DE FATURAMENTO (BRUTO / BARBEIRO / BARBEARIA)',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFF3D97E),
+                          ),
+                        ),
                       ),
-                      PopupMenuItem(
-                        value: 'concluido',
-                        child: Text('Concluído'),
-                      ),
-                      PopupMenuItem(
-                        value: 'cancelado',
-                        child: Text('Cancelado'),
+                      Row(
+                        children: [
+                          const Text('Só concluídos',
+                              style: TextStyle(fontSize: 10)),
+                          Switch(
+                            value: _onlyCompletedInAccounting,
+                            activeThumbColor: const Color(0xFFD4AF37),
+                            onChanged: (v) =>
+                                setState(() => _onlyCompletedInAccounting = v),
+                          ),
+                        ],
                       ),
                     ],
-                    child: OutlinedButton(
-                      onPressed: null,
-                      child: const Text('Alterar status'),
-                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _smallInfo(IconData icon, String text) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 14, color: const Color(0xFFD4AF37)),
-        const SizedBox(width: 4),
-        Text(
-          text.isEmpty ? '—' : text,
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
-        ),
-      ],
-    );
-  }
-
-  Widget _agendaTab() {
-    final filtered = _filteredBookings();
-    filtered.sort((a, b) {
-      final da = _bookingDate(a) ?? DateTime(1970);
-      final db = _bookingDate(b) ?? DateTime(1970);
-      if (da != db) return db.compareTo(da);
-      return _bookingStartMin(a).compareTo(_bookingStartMin(b));
-    });
-
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: TextField(
-            onChanged: (v) => setState(() => _clientSearchQuery = v),
-            decoration: InputDecoration(
-              hintText: 'Buscar cliente, telefone ou barbeiro...',
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: _clientSearchQuery.isEmpty
-                  ? null
-                  : IconButton(
-                      icon: const Icon(Icons.clear),
-                      onPressed: () =>
-                          setState(() => _clientSearchQuery = ''),
-                    ),
-              border: const OutlineInputBorder(),
-            ),
-          ),
-        ),
-        Expanded(
-          child: filtered.isEmpty
-              ? _emptyState('Nenhum agendamento encontrado.')
-              : RefreshIndicator(
-                  onRefresh: () => _fetchBookings(),
-                  child: ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    itemCount: filtered.length,
-                    itemBuilder: (_, i) => _bookingCard(filtered[i]),
-                  ),
-                ),
-        ),
-      ],
-    );
-  }
-      Widget _clientsTab() {
-    final clients = _clients;
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _sectionTitle(
-          'Clientes',
-          subtitle: '${clients.length} cliente(s) cadastrados',
-        ),
-        TextField(
-          onChanged: (v) => setState(() => _clientSearchQuery = v),
-          decoration: const InputDecoration(
-            hintText: 'Buscar cliente...',
-            prefixIcon: Icon(Icons.search),
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        ...clients
-            .where((c) {
-              final q = _clientSearchQuery.toLowerCase();
-              if (q.isEmpty) return true;
-              return (c['name'] ?? '').toString().toLowerCase().contains(q) ||
-                  (c['phone'] ?? '').toString().contains(q);
-            })
-            .map(
-              (c) => _panel(
-                child: Row(
-                  children: [
-                    const CircleAvatar(
-                      backgroundColor: Color(0xFFD4AF37),
-                      child: Icon(Icons.person, color: Colors.black),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                  Table(
+                    border: TableBorder.all(color: const Color(0x33D4AF37)),
+                    columnWidths: const {
+                      0: FlexColumnWidth(1.2),
+                      1: FlexColumnWidth(1.1),
+                      2: FlexColumnWidth(1.1),
+                      3: FlexColumnWidth(1.1),
+                    },
+                    children: [
+                      const TableRow(
+                        decoration: BoxDecoration(color: Color(0xFF231D09)),
                         children: [
-                          Text(
-                            (c['name'] ?? 'Cliente').toString(),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Período',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFFF3D97E))),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Total Bruto',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.greenAccent)),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Barbeiros',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.orangeAccent)),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Text('Barbearia',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.lightBlueAccent)),
+                          ),
+                        ],
+                      ),
+                      _buildAccountingTableRow('Diário', diario),
+                      _buildAccountingTableRow('Semanal', semanal),
+                      _buildAccountingTableRow('Mensal', mensal),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      _periodChip('diario', 'Diário'),
+                      const SizedBox(width: 6),
+                      _periodChip('semanal', 'Semanal'),
+                      const SizedBox(width: 6),
+                      _periodChip('mensal', 'Mensal'),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ...accountingFilteredBookings.map((b) {
+                    final total = _calcBookingValue(b);
+                    final com = _calcBookingCommission(b);
+                    final shop = _calcBookingShopNet(b);
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1B1B20),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${_extractBookingClientName(b)} • ${_extractBookingBarberRaw(b)} (${_extractBookingTimeRaw(b)})',
+                              style: const TextStyle(fontSize: 11),
                             ),
                           ),
                           Text(
-                            (c['phone'] ?? '').toString(),
-                            style: const TextStyle(color: Colors.white60),
-                          ),
-                          Text(
-                            'Agendamentos: ${c['totalBookings'] ?? 0}',
+                            'Bruto: R\$ ${total.toStringAsFixed(2)} | Brb: R\$ ${com.toStringAsFixed(2)} | Casa: R\$ ${shop.toStringAsFixed(2)}',
                             style: const TextStyle(
-                              color: Color(0xFFD4AF37),
-                              fontSize: 12,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.greenAccent,
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    IconButton(
-                      tooltip: 'Excluir cliente',
-                      icon: const Icon(Icons.delete_outline,
-                          color: Colors.redAccent),
-                      onPressed: () => _deleteClient((c['id'] ?? '').toString()),
-                    ),
-                  ],
-                ),
+                    );
+                  }),
+                ],
               ),
             ),
-      ],
+          ),
+        ],
+      ),
     );
-      }
-          Widget _plansTab() {
-    return ListView(
-      padding: const EdgeInsets.all(14),
+  }
+
+  TableRow _buildAccountingTableRow(String label, JsonMap data) {
+    return TableRow(
       children: [
-        _sectionTitle(
-          'Planos e mensalistas',
-          subtitle: '${_planMembers.length} membro(s) cadastrados',
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            '$label (${data['count']})',
+            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+          ),
         ),
-        _goldButton(
-          label: 'Adicionar mensalista',
-          icon: Icons.add,
-          onPressed: () => _showPlanMemberEditor(),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['faturamento'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.greenAccent),
+          ),
         ),
-        const SizedBox(height: 12),
-        ..._planMembers.map((m) {
-          final active = _isPlanActive(m);
-          final days = _daysUntilExpiry(m);
-          return _panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        (m['clientName'] ?? 'Cliente').toString(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      active ? 'ATIVO' : 'VENCIDO',
-                      style: TextStyle(
-                        color: active ? Colors.greenAccent : Colors.redAccent,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 7),
-                Text(
-                  (m['planName'] ?? 'Plano').toString(),
-                  style: const TextStyle(color: Color(0xFFD4AF37)),
-                ),
-                Text('Telefone: ${(m['phone'] ?? '').toString()}'),
-                Text('Vencimento: ${(m['expiresAt'] ?? '').toString()}'),
-                Text(
-                  active
-                      ? 'Restam $days dia(s)'
-                      : 'Plano vencido ou inativo',
-                  style: const TextStyle(color: Colors.white60),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    TextButton(
-                      onPressed: () => _showPlanMemberEditor(member: m),
-                      child: const Text('Editar'),
-                    ),
-                    TextButton(
-                      onPressed: () =>
-                          _deletePlanMember((m['id'] ?? '').toString()),
-                      child: const Text(
-                        'Excluir',
-                        style: TextStyle(color: Colors.redAccent),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
-        }),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['comissao'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.orangeAccent),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['barbearia'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.lightBlueAccent),
+          ),
+        ),
       ],
     );
   }
 
-  Future<void> _showPlanMemberEditor({JsonMap? member}) async {
-    final nameCtrl = TextEditingController(
-      text: (member?['clientName'] ?? '').toString(),
+  Widget _periodChip(String key, String label) {
+    final selected = _accountingPeriodFilter == key;
+    return ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 11)),
+      selected: selected,
+      selectedColor: const Color(0xFFD4AF37),
+      labelStyle: TextStyle(
+        color: selected ? Colors.black : Colors.white,
+        fontWeight: FontWeight.bold,
+      ),
+      onSelected: (_) => setState(() => _accountingPeriodFilter = key),
     );
-    final phoneCtrl = TextEditingController(
-      text: (member?['phone'] ?? '').toString(),
-    );
-    final planCtrl = TextEditingController(
-      text: (member?['planName'] ?? '').toString(),
-    );
-    final priceCtrl = TextEditingController(
-      text: (member?['planPrice'] ?? '').toString(),
-    );
-    final expCtrl = TextEditingController(
-      text: (member?['expiresAt'] ?? '').toString(),
-    );
-    String planId = (member?['planId'] ?? '').toString();
+  }
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF19191C),
-        title: Text(
-          member == null ? 'Novo mensalista' : 'Editar mensalista',
-          style: const TextStyle(color: Color(0xFFD4AF37)),
+  Widget _buildBookedClientCard(JsonMap bk, String barberName) {
+    final bool isDone = _isCompletedStatus(bk);
+    final int startM = _timeToMinutes(_extractBookingTimeRaw(bk)) ?? 0;
+    final int durM = _bookingDurationMinutes(bk);
+    final String startStr = _minutesToTime(startM);
+    final String endStr = _minutesToTime(startM + durM);
+    final String cName = _extractBookingClientName(bk);
+    final String cPhone = _extractBookingClientPhone(bk);
+    final String srvSummary = _buildServiceSummary(bk);
+    final double val = _calcBookingValue(bk);
+    final double com = _calcBookingCommission(bk);
+    final double shop = _calcBookingShopNet(bk);
+    final String stLabel = (bk['status'] ?? 'confirmado').toString();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isDone ? const Color(0xFF132619) : const Color(0xFF261F0A),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isDone
+              ? Colors.greenAccent.withValues(alpha: 0.7)
+              : const Color(0xFFD4AF37),
+          width: 1.2,
         ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Nome'),
-              ),
-              TextField(
-                controller: phoneCtrl,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(labelText: 'Telefone'),
-              ),
-              TextField(
-                controller: planCtrl,
-                decoration: const InputDecoration(labelText: 'Nome do plano'),
-              ),
-              TextField(
-                controller: priceCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Valor'),
-              ),
-              TextField(
-                controller: expCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Vencimento (dd/mm/aaaa)',
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: isDone ? Colors.greenAccent : const Color(0xFFD4AF37),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '$startStr até $endStr',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11,
+                    height: 1.15,
+                  ),
                 ),
               ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                value: _plans.any((p) => p['id'] == planId) ? planId : null,
-                decoration: const InputDecoration(labelText: 'Plano cadastrado'),
-                items: _plans
-                    .map(
-                      (p) => DropdownMenuItem<String>(
-                        value: (p['id'] ?? '').toString(),
-                        child: Text((p['name'] ?? '').toString()),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$cName • $startStr até $endStr (${durM}m)',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: Color(0xFFF3D97E),
                       ),
-                    )
-                    .toList(),
-                onChanged: (v) {
-                  planId = v ?? '';
-                  final selected = _plans.firstWhere(
-                    (p) => p['id'] == planId,
-                    orElse: () => {},
-                  );
-                  if (selected.isNotEmpty) {
-                    planCtrl.text = (selected['name'] ?? '').toString();
-                    priceCtrl.text = (selected['price'] ?? '').toString();
-                  }
-                },
+                    ),
+                    if (cPhone.isNotEmpty)
+                      Text('Tel: $cPhone',
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white70)),
+                    Text('$srvSummary • $barberName ($stLabel)',
+                        style:
+                            const TextStyle(fontSize: 12, color: Colors.white)),
+                    Text(
+                      'Total: R\$ ${val.toStringAsFixed(2)} • Barbeiro: R\$ ${com.toStringAsFixed(2)} • Barbearia: R\$ ${shop.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.greenAccent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.edit_note,
+                    color: Color(0xFFF3D97E), size: 26),
+                onPressed: () => _openEditBookingDialog(bk),
               ),
             ],
           ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              _miniActionBtn(
+                label: 'Trocar Serviço',
+                icon: Icons.swap_horiz,
+                color: const Color(0xFFF3D97E),
+                onTap: () => _openEditBookingDialog(bk),
+              ),
+              _miniActionBtn(
+                label: isDone ? 'Concluído ✓' : 'Concluir',
+                icon: Icons.check_circle_outline,
+                color: Colors.greenAccent,
+                onTap: () async {
+                  final resolvedVal = _calcBookingValue(bk);
+                  await _patchBookingKeys(_allKeysForBooking(bk), {
+                    'status': 'concluído',
+                    'attended': true,
+                    'price': resolvedVal,
+                    'total': resolvedVal,
+                    'completedAt': DateTime.now().toIso8601String(),
+                  });
+                  await _fetchBookings(silent: true);
+                },
+              ),
+              _miniActionBtn(
+                label: 'WhatsApp',
+                icon: Icons.chat,
+                color: Colors.lightGreenAccent,
+                onTap: () => _openWhatsApp(bk),
+              ),
+              _miniActionBtn(
+                label: 'Excluir',
+                icon: Icons.delete_outline,
+                color: Colors.redAccent,
+                onTap: () => _deleteBookingAndFreeSiteSlot(bk),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<JsonMap> _buildServiceBasedTimelineItems({
+    required DateTime day,
+    required String barberFilter,
+    required int serviceDurationMin,
+  }) {
+    final String expKey = _expedienteKeyForDate(day);
+    final JsonMap dayExp = _expediente[expKey] ?? {};
+    final bool isOpen = dayExp['ativo'] == true;
+
+    final List<JsonMap> timeline = [];
+    final List<JsonMap> dayBookings = [];
+
+    for (final b in _bookings) {
+      final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
+      if (st == 'cancelado' || st == 'cancelada') continue;
+      final bDt = _parseBookingDate(b);
+      if (bDt == null || !_isSameDay(bDt, day)) continue;
+      if (!_sameBarberName(_extractBookingBarberRaw(b), barberFilter)) continue;
+
+      final startM = _timeToMinutes(_extractBookingTimeRaw(b));
+      if (startM == null) continue;
+      final bDur = _bookingDurationMinutes(b);
+      final endM = startM + bDur;
+
+      dayBookings.add({'booking': b, 'startMin': startM, 'endMin': endM});
+      timeline.add({
+        'type': 'booking',
+        'startMin': startM,
+        'endMin': endM,
+        'booking': b,
+      });
+    }
+
+    final List<JsonMap> dayPauses = [];
+    for (final p in _pauses) {
+      final pDt = _parseDateString((p['date'] ?? '').toString());
+      if (pDt != null && !_isSameDay(pDt, day)) continue;
+      final ps = _timeToMinutes((p['start'] ?? '').toString());
+      final pe = _timeToMinutes((p['end'] ?? '').toString());
+      if (ps != null && pe != null && pe > ps) {
+        final pauseObj = {
+          'type': 'pause',
+          'startMin': ps,
+          'endMin': pe,
+          'reason': (p['reason'] ?? 'Pausa / Bloqueio').toString(),
+        };
+        dayPauses.add(pauseObj);
+        timeline.add(pauseObj);
+      }
+    }
+
+    if (isOpen) {
+      final List<IntMap> turnos = [];
+      final int? t1s =
+          _timeToMinutes((dayExp['t1Inicio'] ?? '09:00').toString());
+      final int? t1e = _timeToMinutes((dayExp['t1Fim'] ?? '12:00').toString());
+      if (t1s != null && t1e != null && t1e > t1s) {
+        turnos.add({'start': t1s, 'end': t1e});
+      }
+      if (dayExp['t2Ativo'] == true) {
+        final int? t2s =
+            _timeToMinutes((dayExp['t2Inicio'] ?? '14:00').toString());
+        final int? t2e =
+            _timeToMinutes((dayExp['t2Fim'] ?? '19:00').toString());
+        if (t2s != null && t2e != null && t2e > t2s) {
+          turnos.add({'start': t2s, 'end': t2e});
+        }
+      }
+
+      final activeServices =
+          _services.where((s) => s['active'] != false).toList();
+      final int minServiceDuration = activeServices.isEmpty
+          ? 10
+          : activeServices
+              .map((s) => int.tryParse('${s['duration'] ?? 40}') ?? 40)
+              .reduce((a, b) => a < b ? a : b);
+
+      for (final turno in turnos) {
+        final int turnStart = turno['start'] ?? 0;
+        final int turnEnd = turno['end'] ?? 0;
+        final List<IntMap> blocks = [];
+
+        for (final bk in dayBookings) {
+          final int bs = bk['startMin'] as int;
+          final int be = bk['endMin'] as int;
+          if (be > turnStart && bs < turnEnd) {
+            blocks.add({
+              'start': bs < turnStart ? turnStart : bs,
+              'end': be > turnEnd ? turnEnd : be,
+            });
+          }
+        }
+        for (final pz in dayPauses) {
+          final int ps = pz['startMin'] as int;
+          final int pe = pz['endMin'] as int;
+          if (pe > turnStart && ps < turnEnd) {
+            blocks.add({
+              'start': ps < turnStart ? turnStart : ps,
+              'end': pe > turnEnd ? turnEnd : pe,
+            });
+          }
+        }
+
+        blocks.sort((a, b) => (a['start'] ?? 0).compareTo(b['start'] ?? 0));
+
+        final List<IntMap> freeGaps = [];
+        int cursor = turnStart;
+        for (final blk in blocks) {
+          final int bs = blk['start'] ?? 0;
+          final int be = blk['end'] ?? 0;
+          if (bs > cursor) freeGaps.add({'start': cursor, 'end': bs});
+          if (be > cursor) cursor = be;
+        }
+        if (cursor < turnEnd) freeGaps.add({'start': cursor, 'end': turnEnd});
+
+        for (final gap in freeGaps) {
+          final int gStart = gap['start'] ?? 0;
+          final int gEnd = gap['end'] ?? 0;
+          final int gapDuration = gEnd - gStart;
+          if (gapDuration < minServiceDuration) continue;
+
+          if (serviceDurationMin == 0 || gapDuration >= serviceDurationMin) {
+            final fitting = activeServices.where((s) {
+              final d = int.tryParse('${s['duration'] ?? 40}') ?? 40;
+              return d <= gapDuration;
+            }).toList();
+
+            if (fitting.isNotEmpty) {
+              timeline.add({
+                'type': 'free',
+                'startMin': gStart,
+                'endMin': gEnd,
+                'duration': gapDuration,
+                'fittingServices': fitting,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    timeline.sort((a, b) => (a['startMin'] as int).compareTo(b['startMin'] as int));
+    return timeline;
+  }
+
+  List<Widget> _buildGridRowsForSingleBarber(
+    DateTime day,
+    String barberName,
+    bool isOpen,
+  ) {
+    final String dateBR = _formatDateBR(day);
+    final List<JsonMap> timeline = _buildServiceBasedTimelineItems(
+      day: day,
+      barberFilter: barberName,
+      serviceDurationMin: _gridServiceDurationMinutes,
+    );
+
+    if (timeline.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            isOpen
+                ? 'Nenhum horário livre disponível neste dia.'
+                : 'Expediente fechado neste dia.',
+            style: const TextStyle(fontSize: 12, color: Colors.white70),
+          ),
+        ),
+      ];
+    }
+
+    final List<Widget> rows = [];
+    for (final item in timeline) {
+      final String type = (item['type'] ?? '').toString();
+      final int startM = item['startMin'] as int;
+      final int endM = item['endMin'] as int;
+      final String slotStartStr = _minutesToTime(startM);
+      final String slotEndStr = _minutesToTime(endM);
+
+      if (type == 'booking') {
+        rows.add(_buildBookedClientCard(item['booking'] as JsonMap, barberName));
+        continue;
+      }
+
+      if (type == 'pause') {
+        rows.add(
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF221517),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              '$slotStartStr até $slotEndStr • PAUSA (${item['reason']})',
+              style: const TextStyle(fontSize: 12, color: Colors.redAccent),
+            ),
+          ),
+        );
+        continue;
+      }
+
+      final int slotDur = endM - startM;
+      final List<JsonMap> fittingServices =
+          (item['fittingServices'] as List?)?.cast<JsonMap>() ?? [];
+
+      rows.add(
+        Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: const Color(0xFF19191E),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.3)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text('$slotStartStr até $slotEndStr',
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text('LIVRE (${slotDur} min)',
+                        style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.greenAccent)),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _openManualEntryDialog(
+                      presetDateStr: dateBR,
+                      presetTimeStr: slotStartStr,
+                      presetBarberName: barberName,
+                      presetServiceId: fittingServices.isNotEmpty
+                          ? (fittingServices.first['id'] ?? '').toString()
+                          : null,
+                    ),
+                    icon: const Icon(Icons.add,
+                        size: 15, color: Color(0xFFD4AF37)),
+                    label: const Text('Agendar',
+                        style:
+                            TextStyle(fontSize: 11, color: Color(0xFFF3D97E))),
+                  ),
+                ],
+              ),
+              if (fittingServices.isNotEmpty)
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 5,
+                  children: fittingServices.map((srv) {
+                    return InkWell(
+                      onTap: () => _openManualEntryDialog(
+                        presetDateStr: dateBR,
+                        presetTimeStr: slotStartStr,
+                        presetBarberName: barberName,
+                        presetServiceId: (srv['id'] ?? '').toString(),
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF25231B),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0x55D4AF37)),
+                        ),
+                        child: Text(
+                          '${srv['name']} (${srv['duration']}m)',
+                          style: const TextStyle(
+                              fontSize: 10, color: Color(0xFFF3D97E)),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    return rows;
+  }
+
+  Widget _buildScheduleGridSection() {
+    final String expKey = _expedienteKeyForDate(_gridSelectedDate);
+    final JsonMap dayExp = _expediente[expKey] ?? {};
+    final bool isOpen = dayExp['ativo'] == true;
+    final String dateBR = _formatDateBR(_gridSelectedDate);
+    final String weekdayName = _weekdayFullName(_gridSelectedDate);
+
+    final List<String> barberNames = _barbers
+        .map((br) => (br['name'] ?? '').toString().trim())
+        .where((n) => n.isNotEmpty)
+        .toList();
+    if (barberNames.isEmpty) barberNames.add('Jhonny');
+
+    final int safeBarberIdx =
+        _selectedBarberTabIdx.clamp(0, barberNames.length - 1);
+    final String activeBarberName = barberNames[safeBarberIdx];
+
+    return Card(
+      color: const Color(0xFF141417),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0x44D4AF37)),
+      ),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  ...List<Widget>.generate(7, (int idx) {
+                    final DateTime d = DateTime.now().add(Duration(days: idx));
+                    final bool selected = _isSameDay(d, _gridSelectedDate);
+                    final String lbl =
+                        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')} • ${_weekdayFullName(d).substring(0, 3)}';
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(lbl, style: const TextStyle(fontSize: 11)),
+                        selected: selected,
+                        selectedColor: const Color(0xFFD4AF37),
+                        labelStyle: TextStyle(
+                            color: selected ? Colors.black : Colors.white,
+                            fontWeight: FontWeight.bold),
+                        onSelected: (_) =>
+                            setState(() => _gridSelectedDate = d),
+                      ),
+                    );
+                  }),
+                  IconButton(
+                    icon: const Icon(Icons.calendar_month,
+                        color: Color(0xFFD4AF37)),
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _gridSelectedDate,
+                        firstDate: DateTime(2024),
+                        lastDate: DateTime(2030),
+                      );
+                      if (picked != null && mounted) {
+                        setState(() => _gridSelectedDate = picked);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: List.generate(barberNames.length, (idx) {
+                  final bName = barberNames[idx];
+                  final isTabActive = idx == safeBarberIdx;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: InkWell(
+                      onTap: () =>
+                          setState(() => _selectedBarberTabIdx = idx),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: isTabActive
+                              ? const Color(0xFFD4AF37)
+                              : const Color(0xFF1A1A20),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          bName,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: isTabActive ? Colors.black : Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ),
+            const Divider(color: Colors.white12, height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    'AGENDA DE $activeBarberName • $weekdayName ($dateBR)',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFFF3D97E),
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _openManualEntryDialog(
+                    presetDateStr: dateBR,
+                    presetBarberName: activeBarberName,
+                  ),
+                  icon: const Icon(Icons.add_circle_outline,
+                      size: 16, color: Color(0xFFD4AF37)),
+                  label: const Text('+ Encaixe',
+                      style:
+                          TextStyle(fontSize: 11, color: Color(0xFFF3D97E))),
+                ),
+              ],
+            ),
+            ..._buildGridRowsForSingleBarber(
+                _gridSelectedDate, activeBarberName, isOpen),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _miniActionBtn({
+    required String label,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.black38,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: color),
+            const SizedBox(width: 4),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 11, color: color, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openEditBookingDialog(JsonMap b) async {
+    final nameCtrl =
+        TextEditingController(text: _extractBookingClientName(b));
+    final phoneCtrl =
+        TextEditingController(text: _extractBookingClientPhone(b));
+    final dateCtrl = TextEditingController(
+        text: _extractBookingDateRaw(b).isNotEmpty
+            ? _extractBookingDateRaw(b)
+            : _formatDateBR(DateTime.now()));
+    final timeCtrl = TextEditingController(
+        text: _extractBookingTimeRaw(b).isNotEmpty
+            ? _extractBookingTimeRaw(b)
+            : '09:00');
+    String selectedBarber = _extractBookingBarberRaw(b);
+    final options = _allowedCatalogOptions(
+        clientName: nameCtrl.text, clientPhone: phoneCtrl.text);
+    if (options.isEmpty) {
+      nameCtrl.dispose();
+      phoneCtrl.dispose();
+      dateCtrl.dispose();
+      timeCtrl.dispose();
+      return;
+    }
+    JsonMap selectedService = options.first;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          backgroundColor: const Color(0xFF141417),
+          title: const Text('Editar Horário / Serviço',
+              style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: 'Cliente')),
+                TextField(
+                    controller: phoneCtrl,
+                    decoration: const InputDecoration(labelText: 'WhatsApp')),
+                TextField(
+                    controller: dateCtrl,
+                    decoration: const InputDecoration(labelText: 'Data')),
+                TextField(
+                    controller: timeCtrl,
+                    decoration: const InputDecoration(labelText: 'Hora')),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedService['name'].toString(),
+                  isExpanded: true,
+                  items: options
+                      .map((opt) => DropdownMenuItem(
+                            value: opt['name'].toString(),
+                            child: Text(
+                                '${opt['name']} • R\$ ${(opt['price'] as double).toStringAsFixed(2)}'),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setModalState(() => selectedService = options
+                          .firstWhere((o) => o['name'].toString() == val));
+                    }
+                  },
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: _barbers.any((br) =>
+                          _sameBarberName(br['name']?.toString(), selectedBarber))
+                      ? _barbers
+                          .firstWhere((br) => _sameBarberName(
+                              br['name']?.toString(), selectedBarber))['name']
+                          .toString()
+                      : _barbers.first['name'].toString(),
+                  items: _barbers
+                      .map((br) => DropdownMenuItem(
+                            value: br['name'].toString(),
+                            child: Text(br['name'].toString()),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => selectedBarber = val);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: () async {
+                final normDate = _normalizeDateShared(dateCtrl.text);
+                final normTime = _normalizeTimeShared(timeCtrl.text);
+                final startM = _timeToMinutes(normTime) ?? 0;
+                final durM =
+                    int.tryParse('${selectedService['duration'] ?? 40}') ?? 40;
+                final parsedDt = _parseDateString(normDate);
+                if (parsedDt != null &&
+                    _hasBookingConflict(
+                      day: parsedDt,
+                      startMin: startM,
+                      durationMin: durM,
+                      barberName: selectedBarber,
+                      ignoreBookingKey: (b['firebaseKey'] ?? '').toString(),
+                    )) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        backgroundColor: Colors.redAccent,
+                        content: Text('Horário ocupado para este barbeiro!')),
+                  );
+                  return;
+                }
+                await _patchBookingKeys(_allKeysForBooking(b), {
+                  'clientName': nameCtrl.text.trim(),
+                  'clientPhone': _normalizePhone(phoneCtrl.text),
+                  'dateLabel': normDate,
+                  'date': normDate,
+                  'time': normTime,
+                  'barberName': selectedBarber,
+                  'serviceName': selectedService['name'],
+                  'price': selectedService['price'],
+                  'total': selectedService['price'],
+                  'duration': durM,
+                  'items': [selectedService],
+                });
+                await _fetchBookings(silent: true);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Salvar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    dateCtrl.dispose();
+    timeCtrl.dispose();
+  }
+
+  Future<void> _openManualEntryDialog({
+    String? presetDateStr,
+    String? presetTimeStr,
+    String? presetBarberName,
+    String? presetServiceId,
+  }) async {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final dateCtrl = TextEditingController(
+        text: presetDateStr ?? _formatDateBR(_gridSelectedDate));
+    final timeCtrl = TextEditingController(text: presetTimeStr ?? '09:00');
+    String selectedBarber = presetBarberName ?? _barbers.first['name'].toString();
+    bool markDone = false;
+    final options = _allowedCatalogOptions();
+    if (options.isEmpty) {
+      nameCtrl.dispose();
+      phoneCtrl.dispose();
+      dateCtrl.dispose();
+      timeCtrl.dispose();
+      return;
+    }
+    JsonMap selectedService = options.firstWhere(
+      (o) => (o['id'] ?? '').toString() == (presetServiceId ?? ''),
+      orElse: () => options.first,
+    );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          backgroundColor: const Color(0xFF141417),
+          title: const Text('Novo Agendamento',
+              style: TextStyle(color: Color(0xFFF3D97E), fontSize: 16)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: 'Cliente')),
+                TextField(
+                    controller: phoneCtrl,
+                    decoration: const InputDecoration(labelText: 'WhatsApp')),
+                TextField(
+                    controller: dateCtrl,
+                    decoration: const InputDecoration(labelText: 'Data')),
+                TextField(
+                    controller: timeCtrl,
+                    decoration: const InputDecoration(labelText: 'Hora')),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedService['name'].toString(),
+                  isExpanded: true,
+                  items: options
+                      .map((opt) => DropdownMenuItem(
+                            value: opt['name'].toString(),
+                            child: Text(
+                                '${opt['name']} • R\$ ${(opt['price'] as double).toStringAsFixed(2)}'),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setModalState(() => selectedService = options
+                          .firstWhere((o) => o['name'].toString() == val));
+                    }
+                  },
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: _barbers.any((br) =>
+                          _sameBarberName(br['name']?.toString(), selectedBarber))
+                      ? _barbers
+                          .firstWhere((br) => _sameBarberName(
+                              br['name']?.toString(), selectedBarber))['name']
+                          .toString()
+                      : _barbers.first['name'].toString(),
+                  items: _barbers
+                      .map((br) => DropdownMenuItem(
+                            value: br['name'].toString(),
+                            child: Text(br['name'].toString()),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => selectedBarber = val);
+                  },
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Concluído agora',
+                      style: TextStyle(fontSize: 12)),
+                  value: markDone,
+                  onChanged: (v) => setModalState(() => markDone = v ?? false),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: () async {
+                final clientName = nameCtrl.text.trim().isEmpty
+                    ? 'Cliente Avulso'
+                    : nameCtrl.text.trim();
+                final normPhone = _normalizePhone(phoneCtrl.text);
+                final normDate = _normalizeDateShared(dateCtrl.text);
+                final normTime = _normalizeTimeShared(timeCtrl.text);
+                final startM = _timeToMinutes(normTime) ?? 0;
+                final durM =
+                    int.tryParse('${selectedService['duration'] ?? 40}') ?? 40;
+                final parsedDt = _parseDateString(normDate);
+
+                if (parsedDt != null &&
+                    _hasBookingConflict(
+                      day: parsedDt,
+                      startMin: startM,
+                      durationMin: durM,
+                      barberName: selectedBarber,
+                    )) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        backgroundColor: Colors.redAccent,
+                        content: Text('Horário ocupado para este barbeiro!')),
+                  );
+                  return;
+                }
+
+                final id =
+                    'bk_${normDate.replaceAll('/', '')}_${normTime.replaceAll(':', '')}_${_canonicalBarberKeyShared(selectedBarber)}';
+                final payload = {
+                  'firebaseKey': id,
+                  'bookingId': id,
+                  'clientName': clientName,
+                  'clientPhone': normPhone,
+                  'phone': normPhone,
+                  'dateLabel': normDate,
+                  'date': normDate,
+                  'time': normTime,
+                  'endTime': _minutesToTime(startM + durM),
+                  'barberName': selectedBarber,
+                  'serviceName': selectedService['name'],
+                  'price': selectedService['price'],
+                  'total': selectedService['price'],
+                  'duration': durM,
+                  'status': markDone ? 'concluído' : 'confirmado',
+                  'items': [selectedService],
+                };
+                await _rtdbPut('/bookings/$id.json', payload);
+                await _publishAllConfigToSite();
+                await _fetchBookings(silent: true);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Confirmar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    dateCtrl.dispose();
+    timeCtrl.dispose();
+  }
+
+  Widget _buildCatalogTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _buildHeaderBanner(),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('SERVIÇOS AVULSOS',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFF3D97E),
+                    fontSize: 12)),
+            ElevatedButton(
+              onPressed: () => _openCatalogItemDialog(isPlan: false),
+              child: const Text('+ Serviço'),
+            ),
+          ],
+        ),
+        ..._services.map((s) => _buildCatalogItemCard(s, isPlan: false)),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('PLANOS MENSAIS',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFF3D97E),
+                    fontSize: 12)),
+            ElevatedButton(
+              onPressed: () => _openCatalogItemDialog(isPlan: true),
+              child: const Text('+ Plano'),
+            ),
+          ],
+        ),
+        ..._plans.map((p) => _buildCatalogItemCard(p, isPlan: true)),
+      ],
+    );
+  }
+
+  Widget _buildCatalogItemCard(JsonMap item, {required bool isPlan}) {
+    final price = _parseMoneyValueShared(item['price']);
+    return Card(
+      color: const Color(0xFF141417),
+      child: ListTile(
+        title: Text((item['name'] ?? '').toString(),
+            style: const TextStyle(color: Color(0xFFF3D97E), fontSize: 13)),
+        subtitle: Text(
+            'R\$ ${price.toStringAsFixed(2)} • ${item['duration'] ?? 40} min'),
+        trailing: IconButton(
+          icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
+          onPressed: () =>
+              _openCatalogItemDialog(existing: item, isPlan: isPlan),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openCatalogItemDialog({
+    JsonMap? existing,
+    required bool isPlan,
+  }) async {
+    final nameCtrl =
+        TextEditingController(text: (existing?['name'] ?? '').toString());
+    final priceCtrl =
+        TextEditingController(text: (existing?['price'] ?? '40').toString());
+    final durCtrl =
+        TextEditingController(text: (existing?['duration'] ?? '40').toString());
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141417),
+        title: Text(existing == null ? 'Novo Item' : 'Editar Item'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nome')),
+            TextField(
+                controller: priceCtrl,
+                decoration: const InputDecoration(labelText: 'Preço')),
+            TextField(
+                controller: durCtrl,
+                decoration: const InputDecoration(labelText: 'Duração (min)')),
+          ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
           ElevatedButton(
             onPressed: () async {
-              final payload = JsonMap.from(member ?? {});
-              payload['id'] = member?['id'] ?? '';
-              payload['clientName'] = nameCtrl.text.trim();
-              payload['phone'] = _normalizePhone(phoneCtrl.text);
-              payload['planName'] = planCtrl.text.trim();
-              payload['planId'] = planId;
-              payload['planPrice'] = _asDouble(priceCtrl.text);
-              payload['expiresAt'] = _normalizeDateShared(expCtrl.text);
-              payload['active'] = true;
-              await _savePlanMember(payload);
+              final node = isPlan ? 'plans' : 'services';
+              final id = (existing?['id'] ??
+                      '${isPlan ? 'pln' : 'srv'}_${DateTime.now().millisecondsSinceEpoch}')
+                  .toString();
+              final payload = {
+                'id': id,
+                'name': nameCtrl.text.trim(),
+                'price': _parseMoneyValueShared(priceCtrl.text),
+                'duration': int.tryParse(durCtrl.text.trim()) ?? 40,
+                'isPlan': isPlan,
+                'sessionsPerMonth': isPlan ? 4 : 1,
+                'active': true,
+              };
+              await _rtdbPut('/$node/$id.json', payload);
+              await _fetchCatalog();
+              await _publishAllConfigToSite(showFeedback: true);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    priceCtrl.dispose();
+    durCtrl.dispose();
+  }
+
+  Widget _buildExpedienteTab() {
+    const orderedKeys = ['1', '2', '3', '4', '5', '6', '0'];
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _buildHeaderBanner(),
+        ...orderedKeys.map((dayKey) {
+          final info = _expediente[dayKey] ?? {};
+          final bool ativo = info['ativo'] == true;
+          final bool t2Ativo = info['t2Ativo'] == true;
+          return Card(
+            color: const Color(0xFF141417),
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: ativo,
+                        onChanged: (v) => setState(
+                            () => _expediente[dayKey]!['ativo'] = v ?? false),
+                      ),
+                      Text((info['name'] ?? '').toString(),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFFF3D97E))),
+                    ],
+                  ),
+                  if (ativo)
+                    Row(
+                      children: [
+                        Expanded(
+                            child: TextField(
+                                controller:
+                                    _expControllers['${dayKey}_t1Ini'])),
+                        const SizedBox(width: 6),
+                        Expanded(
+                            child: TextField(
+                                controller:
+                                    _expControllers['${dayKey}_t1Fim'])),
+                        if (t2Ativo) ...[
+                          const SizedBox(width: 6),
+                          Expanded(
+                              child: TextField(
+                                  controller:
+                                      _expControllers['${dayKey}_t2Ini'])),
+                          const SizedBox(width: 6),
+                          Expanded(
+                              child: TextField(
+                                  controller:
+                                      _expControllers['${dayKey}_t2Fim'])),
+                        ],
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          );
+        }),
+        ElevatedButton(
+          onPressed: _saveExpedienteAndSync,
+          child: const Text('SALVAR EXPEDIENTE'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildClientsAndPlansTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        _buildHeaderBanner(),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('ASSINANTES DE PLANO',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold, color: Color(0xFFF3D97E))),
+            ElevatedButton(
+              onPressed: () => _openPlanMemberDialog(),
+              child: const Text('+ Assinante'),
+            ),
+          ],
+        ),
+        ..._planMembers.map((m) => Card(
+              color: const Color(0xFF141417),
+              child: ListTile(
+                title: Text((m['clientName'] ?? '').toString()),
+                subtitle: Text(
+                    '${m['planName']} • Vence: ${m['expiresAt'] ?? ''}'),
+                trailing: IconButton(
+                  icon: const Icon(Icons.edit),
+                  onPressed: () => _openPlanMemberDialog(existing: m),
+                ),
+              ),
+            )),
+      ],
+    );
+  }
+
+  Future<void> _openPlanMemberDialog({JsonMap? existing}) async {
+    if (_plans.isEmpty) return;
+    final nameCtrl = TextEditingController(
+        text: (existing?['clientName'] ?? '').toString());
+    final phoneCtrl =
+        TextEditingController(text: (existing?['phone'] ?? '').toString());
+    final expiryCtrl = TextEditingController(
+        text: (existing?['expiresAt'] ??
+                _formatDateBR(DateTime.now().add(const Duration(days: 30))))
+            .toString());
+    JsonMap selectedPlan = _plans.first;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141417),
+        title: const Text('Assinante do Plano'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nome')),
+            TextField(
+                controller: phoneCtrl,
+                decoration: const InputDecoration(labelText: 'WhatsApp')),
+            TextField(
+                controller: expiryCtrl,
+                decoration: const InputDecoration(labelText: 'Vencimento')),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () async {
+              final normPhone = _normalizePhone(phoneCtrl.text);
+              final id = (existing?['id'] ??
+                      'mem_${normPhone.isNotEmpty ? normPhone : DateTime.now().millisecondsSinceEpoch}')
+                  .toString();
+              await _rtdbPut('/plan_members/$id.json', {
+                'id': id,
+                'clientName': nameCtrl.text.trim(),
+                'phone': normPhone,
+                'planName': selectedPlan['name'],
+                'planPrice': selectedPlan['price'],
+                'expiresAt': _normalizeDateShared(expiryCtrl.text),
+                'active': true,
+              });
+              await _fetchClientsAndPlanMembers();
+              await _syncPlanRulesToSiteRemote();
               if (ctx.mounted) Navigator.pop(ctx);
             },
             child: const Text('Salvar'),
@@ -3292,636 +4120,157 @@ void _onStartBackground(ServiceInstance service) async {
     );
     nameCtrl.dispose();
     phoneCtrl.dispose();
-    planCtrl.dispose();
-    priceCtrl.dispose();
-    expCtrl.dispose();
+    expiryCtrl.dispose();
   }
-      Widget _accountingTab() {
-    final list = _accountingBookings();
-    final total = _accountingTotal();
-    final completedTotal = _accountingCompletedTotal();
-    final byBarber = _accountingByBarber();
 
+  Widget _buildBarbersTab() {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        _sectionTitle('Financeiro', subtitle: 'Resumo do faturamento'),
-        DropdownButtonFormField<String>(
-          value: _accountingPeriodFilter,
-          decoration: const InputDecoration(labelText: 'Período'),
-          items: const [
-            DropdownMenuItem(value: 'diario', child: Text('Hoje')),
-            DropdownMenuItem(value: 'semanal', child: Text('Esta semana')),
-            DropdownMenuItem(value: 'mensal', child: Text('Este mês')),
-            DropdownMenuItem(value: 'anual', child: Text('Este ano')),
+        _buildHeaderBanner(),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('EQUIPE DE BARBEIROS',
+                style: TextStyle(
+                    fontWeight: FontWeight.bold, color: Color(0xFFF3D97E))),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFD4AF37),
+                foregroundColor: Colors.black,
+              ),
+              onPressed: () => _openBarberDialog(),
+              icon: const Icon(Icons.person_add_alt_1, size: 16),
+              label: const Text('Novo Barbeiro'),
+            ),
           ],
-          onChanged: (v) {
-            if (v != null) setState(() => _accountingPeriodFilter = v);
-          },
         ),
-        SwitchListTile(
-          title: const Text('Considerar apenas serviços concluídos'),
-          value: _onlyCompletedInAccounting,
-          activeColor: const Color(0xFFD4AF37),
-          onChanged: (v) => setState(() => _onlyCompletedInAccounting = v),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            ChoiceChip(
+              label: const Text('Diário'),
+              selected: _barberReportPeriod == 'diario',
+              onSelected: (_) =>
+                  setState(() => _barberReportPeriod = 'diario'),
+            ),
+            const SizedBox(width: 6),
+            ChoiceChip(
+              label: const Text('Semanal'),
+              selected: _barberReportPeriod == 'semanal',
+              onSelected: (_) =>
+                  setState(() => _barberReportPeriod = 'semanal'),
+            ),
+            const SizedBox(width: 6),
+            ChoiceChip(
+              label: const Text('Mensal'),
+              selected: _barberReportPeriod == 'mensal',
+              onSelected: (_) =>
+                  setState(() => _barberReportPeriod = 'mensal'),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
-        _statCard('Total do período', _formatMoney(total),
-            icon: Icons.account_balance_wallet),
-        _statCard('Concluído', _formatMoney(completedTotal),
-            icon: Icons.check_circle_outline),
-        _statCard('Agendamentos', '${list.length}',
-            icon: Icons.calendar_month),
-        _sectionTitle('Faturamento por barbeiro'),
-        if (byBarber.isEmpty)
-          _emptyState('Ainda não há faturamento registrado.')
-        else
-          ...byBarber.entries.map(
-            (e) => _panel(
-              child: Row(
+        ..._barbers.map((br) {
+          final bName = (br['name'] ?? '').toString().trim();
+          final roleStr = (br['role'] ?? 'Barbeiro').toString();
+          final commPct = _getBarberCommissionPct(bName);
+
+          double gerado = 0;
+          int atendimentos = 0;
+          for (final bk in _bookings) {
+            if (!_shouldCountBooking(bk,
+                onlyCompleted: _onlyCompletedInAccounting)) {
+              continue;
+            }
+            if (!_matchesPeriod(bk, _barberReportPeriod)) continue;
+            if (!_sameBarberName(_extractBookingBarberRaw(bk), bName)) continue;
+            gerado += _calcBookingValue(bk);
+            atendimentos++;
+          }
+          final comissao = gerado * (commPct / 100.0);
+          final barbearia = (gerado - comissao).clamp(0.0, double.infinity);
+
+          return Card(
+            color: const Color(0xFF141417),
+            margin: const EdgeInsets.only(bottom: 8),
+            child: ListTile(
+              title: Text(
+                '$bName • Comissão: ${commPct.toStringAsFixed(0)}%',
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, color: Color(0xFFF3D97E)),
+              ),
+              subtitle: Text(
+                '$roleStr ($atendimentos atend.)\n'
+                'Bruto: R\$ ${gerado.toStringAsFixed(2)} • '
+                'Barbeiro: R\$ ${comissao.toStringAsFixed(2)} • '
+                'Barbearia: R\$ ${barbearia.toStringAsFixed(2)}',
+                style: const TextStyle(fontSize: 12),
+              ),
+              isThreeLine: true,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: Text(
-                      e.key,
-                      style: const TextStyle(color: Colors.white),
-                    ),
+                  IconButton(
+                    icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
+                    onPressed: () => _openBarberDialog(existing: br),
                   ),
-                  Text(
-                    _formatMoney(e.value),
-                    style: const TextStyle(
-                      color: Color(0xFFD4AF37),
-                      fontWeight: FontWeight.bold,
-                    ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline,
+                        color: Colors.redAccent),
+                    onPressed: () => _deleteBarber(br),
                   ),
                 ],
               ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _barberReportsTab() {
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _sectionTitle('Relatórios dos barbeiros'),
-        DropdownButtonFormField<String>(
-          value: _barberReportPeriod,
-          decoration: const InputDecoration(labelText: 'Período'),
-          items: const [
-            DropdownMenuItem(value: 'semanal', child: Text('Semanal')),
-            DropdownMenuItem(value: 'mensal', child: Text('Mensal')),
-            DropdownMenuItem(value: 'anual', child: Text('Anual')),
-          ],
-          onChanged: (v) {
-            if (v != null) setState(() => _barberReportPeriod = v);
-          },
-        ),
-        const SizedBox(height: 12),
-        ..._barbers.map((barber) {
-          final name = (barber['name'] ?? 'Barbeiro').toString();
-          final revenue = _barberReportRevenue(name);
-          final count = _barberReportCount(name);
-          final commission = _barberCommissionValue(name);
-          final shopValue = _barberShopValue(name);
-          final percent = _barberCommissionPercent(barber);
-
-          return _panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: const TextStyle(
-                    color: Color(0xFFD4AF37),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 17,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                _detailLine('Serviços', '$count'),
-                _detailLine('Faturamento', _formatMoney(revenue)),
-                _detailLine('Comissão', '${percent.toStringAsFixed(0)}%'),
-                _detailLine('Valor barbeiro', _formatMoney(commission)),
-                _detailLine('Valor loja', _formatMoney(shopValue)),
-              ],
             ),
           );
         }),
       ],
     );
   }
-     Widget _barbersTab() {
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _sectionTitle('Equipe de barbeiros'),
-        _goldButton(
-          label: 'Adicionar barbeiro',
-          icon: Icons.person_add,
-          onPressed: () => _showBarberEditor(),
-        ),
-        const SizedBox(height: 12),
-        ..._barbers.map(
-          (b) => _panel(
-            child: Row(
-              children: [
-                const CircleAvatar(
-                  backgroundColor: Color(0xFFD4AF37),
-                  child: Icon(Icons.content_cut, color: Colors.black),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        (b['name'] ?? '').toString(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Text(
-                        'Comissão: ${_barberCommissionPercent(b).toStringAsFixed(0)}%',
-                        style: const TextStyle(color: Colors.white60),
-                      ),
-                      Text(
-                        b['active'] == false ? 'Inativo' : 'Ativo',
-                        style: TextStyle(
-                          color: b['active'] == false
-                              ? Colors.redAccent
-                              : Colors.greenAccent,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
-                  onPressed: () => _showBarberEditor(barber: b),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline,
-                      color: Colors.redAccent),
-                  onPressed: () => _deleteBarber((b['id'] ?? '').toString()),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
 
-  Future<void> _showBarberEditor({JsonMap? barber}) async {
-    final nameCtrl = TextEditingController(
-      text: (barber?['name'] ?? '').toString(),
-    );
-    final commissionCtrl = TextEditingController(
-      text: (barber?['commission'] ?? 50).toString(),
-    );
-    bool active = barber?['active'] != false;
+  Future<void> _openBarberDialog({JsonMap? existing}) async {
+    final nameCtrl =
+        TextEditingController(text: (existing?['name'] ?? '').toString());
+    final roleCtrl = TextEditingController(
+        text: (existing?['role'] ?? 'Barbeiro').toString());
+    final commCtrl = TextEditingController(
+        text: (existing?['commission'] ?? '50').toString());
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: const Color(0xFF19191C),
-          title: Text(
-            barber == null ? 'Novo barbeiro' : 'Editar barbeiro',
-            style: const TextStyle(color: Color(0xFFD4AF37)),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Nome'),
-              ),
-              TextField(
-                controller: commissionCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Comissão (%)',
-                ),
-              ),
-              SwitchListTile(
-                title: const Text('Ativo'),
-                value: active,
-                onChanged: (v) => setLocal(() => active = v),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final payload = JsonMap.from(barber ?? {});
-                payload['id'] = barber?['id'] ?? '';
-                payload['name'] = nameCtrl.text.trim();
-                payload['commission'] = _asDouble(commissionCtrl.text);
-                payload['active'] = active;
-                await _saveBarber(payload);
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('Salvar'),
-            ),
-          ],
-        ),
-      ),
-    );
-    nameCtrl.dispose();
-    commissionCtrl.dispose();
-  }
-     Widget _catalogTab() {
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _sectionTitle('Serviços e preços'),
-        _goldButton(
-          label: 'Adicionar serviço',
-          icon: Icons.add,
-          onPressed: () => _showServiceEditor(),
-        ),
-        const SizedBox(height: 12),
-        ..._services.map(
-          (s) => _panel(
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        (s['name'] ?? '').toString(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Text(
-                        '${_formatMoney(_asDouble(s['price']))} • ${s['duration'] ?? 40} min',
-                        style: const TextStyle(color: Colors.white60),
-                      ),
-                      Text(
-                        s['active'] == false ? 'Inativo' : 'Ativo',
-                        style: const TextStyle(
-                          color: Color(0xFFD4AF37),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
-                  onPressed: () => _showServiceEditor(service: s),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline,
-                      color: Colors.redAccent),
-                  onPressed: () => _deleteService((s['id'] ?? '').toString()),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const Divider(color: Colors.white24, height: 30),
-        _sectionTitle('Planos disponíveis'),
-        _goldButton(
-          label: 'Adicionar plano',
-          icon: Icons.add,
-          onPressed: () => _showPlanEditor(),
-        ),
-        const SizedBox(height: 10),
-        ..._plans.map(
-          (p) => _panel(
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        (p['name'] ?? '').toString(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Text(
-                        _formatMoney(_asDouble(p['price'])),
-                        style: const TextStyle(color: Color(0xFFD4AF37)),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.edit, color: Color(0xFFD4AF37)),
-                  onPressed: () => _showPlanEditor(plan: p),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline,
-                      color: Colors.redAccent),
-                  onPressed: () => _deletePlan((p['id'] ?? '').toString()),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-     }
-          Future<void> _showServiceEditor({JsonMap? service}) async {
-    final nameCtrl = TextEditingController(
-      text: (service?['name'] ?? '').toString(),
-    );
-    final categoryCtrl = TextEditingController(
-      text: (service?['category'] ?? '').toString(),
-    );
-    final priceCtrl = TextEditingController(
-      text: (service?['price'] ?? '').toString(),
-    );
-    final durationCtrl = TextEditingController(
-      text: (service?['duration'] ?? 40).toString(),
-    );
-    bool active = service?['active'] != false;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: const Color(0xFF19191C),
-          title: Text(
-            service == null ? 'Novo serviço' : 'Editar serviço',
-            style: const TextStyle(color: Color(0xFFD4AF37)),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Nome'),
-                ),
-                TextField(
-                  controller: categoryCtrl,
-                  decoration: const InputDecoration(labelText: 'Categoria'),
-                ),
-                TextField(
-                  controller: priceCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Preço'),
-                ),
-                TextField(
-                  controller: durationCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Duração em minutos',
-                  ),
-                ),
-                SwitchListTile(
-                  title: const Text('Ativo'),
-                  value: active,
-                  onChanged: (v) => setLocal(() => active = v),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final payload = JsonMap.from(service ?? {});
-                payload['id'] = service?['id'] ?? '';
-                payload['name'] = nameCtrl.text.trim();
-                payload['category'] = categoryCtrl.text.trim();
-                payload['price'] = _asDouble(priceCtrl.text);
-                payload['duration'] = _asInt(durationCtrl.text, 40);
-                payload['active'] = active;
-                await _saveService(payload);
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('Salvar'),
-            ),
-          ],
-        ),
-      ),
-    );
-    nameCtrl.dispose();
-    categoryCtrl.dispose();
-    priceCtrl.dispose();
-    durationCtrl.dispose();
-  }
-
-  Future<void> _showPlanEditor({JsonMap? plan}) async {
-    final nameCtrl = TextEditingController(
-      text: (plan?['name'] ?? '').toString(),
-    );
-    final priceCtrl = TextEditingController(
-      text: (plan?['price'] ?? '').toString(),
-    );
-    final sessionsCtrl = TextEditingController(
-      text: (plan?['sessionsPerMonth'] ?? 4).toString(),
-    );
-    bool active = plan?['active'] != false;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: const Color(0xFF19191C),
-          title: Text(
-            plan == null ? 'Novo plano' : 'Editar plano',
-            style: const TextStyle(color: Color(0xFFD4AF37)),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'Nome do plano'),
-              ),
-              TextField(
-                controller: priceCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Preço mensal'),
-              ),
-              TextField(
-                controller: sessionsCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Sessões por mês',
-                ),
-              ),
-              SwitchListTile(
-                title: const Text('Ativo'),
-                value: active,
-                onChanged: (v) => setLocal(() => active = v),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final payload = JsonMap.from(plan ?? {});
-                payload['id'] = plan?['id'] ?? '';
-                payload['name'] = nameCtrl.text.trim();
-                payload['price'] = _asDouble(priceCtrl.text);
-                payload['sessionsPerMonth'] =
-                    _asInt(sessionsCtrl.text, 4);
-                payload['active'] = active;
-                await _savePlan(payload);
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('Salvar'),
-            ),
-          ],
-        ),
-      ),
-    );
-    nameCtrl.dispose();
-    priceCtrl.dispose();
-    sessionsCtrl.dispose();
-  }
-     Widget _pausesTab() {
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _sectionTitle(
-          'Bloqueios e pausas',
-          subtitle: 'Horários indisponíveis para agendamento',
-        ),
-        _goldButton(
-          label: 'Adicionar bloqueio',
-          icon: Icons.add,
-          onPressed: () => _showPauseEditor(),
-        ),
-        const SizedBox(height: 12),
-        if (_pauses.isEmpty)
-          _emptyState('Nenhum bloqueio cadastrado.')
-        else
-          ..._pauses.map(
-            (p) => _panel(
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.block,
-                    color: Color(0xFFD4AF37),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          (p['date'] ?? '').toString(),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Text(
-                          '${p['startTime'] ?? ''} até ${p['endTime'] ?? ''}',
-                          style: const TextStyle(color: Colors.white60),
-                        ),
-                        Text(
-                          (p['reason'] ?? 'Pausa').toString(),
-                          style: const TextStyle(
-                            color: Color(0xFFD4AF37),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(
-                      Icons.delete_outline,
-                      color: Colors.redAccent,
-                    ),
-                    onPressed: () => _deletePause((p['id'] ?? '').toString()),
-                  ),
-                ],
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Future<void> _showPauseEditor() async {
-    final dateCtrl = TextEditingController(
-      text: _formatDate(DateTime.now()),
-    );
-    final startCtrl = TextEditingController(text: '12:00');
-    final endCtrl = TextEditingController(text: '13:00');
-    final reasonCtrl = TextEditingController(text: 'Pausa');
-
-    await showDialog<void>(
+    await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF19191C),
-        title: const Text(
-          'Novo bloqueio',
-          style: TextStyle(color: Color(0xFFD4AF37)),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: dateCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Data (dd/mm/aaaa)',
-                ),
-              ),
-              TextField(
-                controller: startCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Horário inicial',
-                ),
-              ),
-              TextField(
-                controller: endCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Horário final',
-                ),
-              ),
-              TextField(
-                controller: reasonCtrl,
-                decoration: const InputDecoration(labelText: 'Motivo'),
-              ),
-            ],
-          ),
+        backgroundColor: const Color(0xFF141417),
+        title: Text(existing == null ? 'Adicionar Barbeiro' : 'Editar Barbeiro'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nome')),
+            TextField(
+                controller: roleCtrl,
+                decoration: const InputDecoration(labelText: 'Cargo')),
+            TextField(
+                controller: commCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Comissão (%)')),
+          ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () async {
-              await _savePause({
-                'date': _normalizeDateShared(dateCtrl.text),
-                'startTime': _normalizeTimeShared(startCtrl.text),
-                'endTime': _normalizeTimeShared(endCtrl.text),
-                'reason': reasonCtrl.text.trim(),
-                'active': true,
-              });
+              final cleanName = nameCtrl.text.trim();
+              if (cleanName.isEmpty) return;
+              await _saveBarber(
+                existing: existing,
+                name: cleanName,
+                role: roleCtrl.text,
+                commission: _parseMoneyValueShared(commCtrl.text),
+              );
               if (ctx.mounted) Navigator.pop(ctx);
             },
             child: const Text('Salvar'),
@@ -3929,373 +4278,38 @@ void _onStartBackground(ServiceInstance service) async {
         ],
       ),
     );
-    dateCtrl.dispose();
-    startCtrl.dispose();
-    endCtrl.dispose();
-    reasonCtrl.dispose();
+    nameCtrl.dispose();
+    roleCtrl.dispose();
+    commCtrl.dispose();
   }
 
-  Widget _expedienteTab() {
-    const days = {
-      '1': 'Segunda-feira',
-      '2': 'Terça-feira',
-      '3': 'Quarta-feira',
-      '4': 'Quinta-feira',
-      '5': 'Sexta-feira',
-      '6': 'Sábado',
-      '0': 'Domingo',
-    };
-
+  Widget _buildSettingsTab() {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        _sectionTitle(
-          'Horário de funcionamento',
-          subtitle: 'Configure os períodos de atendimento',
+        _buildHeaderBanner(),
+        ElevatedButton.icon(
+          onPressed: () => _publishAllConfigToSite(showFeedback: true),
+          icon: const Icon(Icons.cloud_upload),
+          label: const Text('SINCRONIZAR APP E SITE AGORA'),
         ),
-        ...days.entries.map((entry) {
-          final d = entry.key;
-          final info = _expediente[d] ?? {};
-          return _panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    entry.value,
-                    style: const TextStyle(
-                      color: Color(0xFFD4AF37),
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  value: info['active'] != false,
-                  onChanged: (v) {
-                    setState(() => _expediente[d]!['active'] = v);
-                  },
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _expControllers['${d}_t1Ini'],
-                        decoration: const InputDecoration(
-                          labelText: 'Início manhã',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _expControllers['${d}_t1Fim'],
-                        decoration: const InputDecoration(
-                          labelText: 'Fim manhã',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _expControllers['${d}_t2Ini'],
-                        decoration: const InputDecoration(
-                          labelText: 'Início tarde',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _expControllers['${d}_t2Fim'],
-                        decoration: const InputDecoration(
-                          labelText: 'Fim tarde',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
-        }),
-        _goldButton(
-          label: 'Salvar horário de funcionamento',
-          icon: Icons.save,
-          onPressed: _saveExpedienteAndSync,
+        const SizedBox(height: 16),
+        TextField(
+          controller: _newPassController,
+          obscureText: true,
+          decoration:
+              const InputDecoration(labelText: 'Nova palavra-passe admin'),
+        ),
+        ElevatedButton(
+          onPressed: () => _saveNewAdminPass(_newPassController.text),
+          child: const Text('GUARDAR NOVA SENHA'),
+        ),
+        const SizedBox(height: 12),
+        ElevatedButton(
+          onPressed: _logoutAccount,
+          child: const Text('SAIR DO PAINEL'),
         ),
       ],
     );
   }
-     Widget _settingsTab() {
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        _sectionTitle('Configurações'),
-        _panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Duração padrão da grade',
-                style: TextStyle(
-                  color: Color(0xFFD4AF37),
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<int>(
-                value: _gridServiceDurationMinutes,
-                decoration: const InputDecoration(
-                  labelText: 'Duração padrão (minutos)',
-                ),
-                items: const [
-                  DropdownMenuItem(value: 0, child: Text('Usar duração do serviço')),
-                  DropdownMenuItem(value: 15, child: Text('15 minutos')),
-                  DropdownMenuItem(value: 20, child: Text('20 minutos')),
-                  DropdownMenuItem(value: 30, child: Text('30 minutos')),
-                  DropdownMenuItem(value: 40, child: Text('40 minutos')),
-                  DropdownMenuItem(value: 45, child: Text('45 minutos')),
-                  DropdownMenuItem(value: 60, child: Text('60 minutos')),
-                ],
-                onChanged: (v) {
-                  if (v != null) {
-                    setState(() => _gridServiceDurationMinutes = v);
-                  }
-                },
-              ),
-              const SizedBox(height: 10),
-              _goldButton(
-                label: 'Salvar configuração da grade',
-                icon: Icons.save,
-                onPressed: _saveExpedienteAndSync,
-              ),
-            ],
-          ),
-        ),
-        _panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Alterar palavra-passe',
-                style: TextStyle(
-                  color: Color(0xFFD4AF37),
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _newPassController,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Nova palavra-passe',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              _goldButton(
-                label: 'Guardar palavra-passe',
-                icon: Icons.lock,
-                onPressed: () => _saveNewAdminPass(_newPassController.text),
-              ),
-            ],
-          ),
-        ),
-        _panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Sincronização',
-                style: TextStyle(
-                  color: Color(0xFFD4AF37),
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _statusMsg,
-                style: const TextStyle(color: Colors.white70),
-              ),
-              const SizedBox(height: 10),
-              _goldButton(
-                label: 'Sincronizar agora',
-                icon: Icons.sync,
-                onPressed: _syncAll,
-              ),
-            ],
-          ),
-        ),
-        _panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Sessão',
-                style: TextStyle(
-                  color: Color(0xFFD4AF37),
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              _goldButton(
-                label: 'Sair da conta',
-                icon: Icons.logout,
-                onPressed: _logoutAccount,
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-     }
-        @override
-  Widget build(BuildContext context) {
-    if (!_unlocked) return _loginScreen();
-
-    final tabs = [
-      _dashboardTab(),
-      _agendaTab(),
-      _accountingTab(),
-      _clientsTab(),
-      _plansTab(),
-      _barberReportsTab(),
-      _barbersTab(),
-      _catalogTab(),
-      _pausesTab(),
-      _expedienteTab(),
-      _settingsTab(),
-    ];
-
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF111113),
-        title: const Text(
-          'MR JONE • GESTÃO',
-          style: TextStyle(
-            color: Color(0xFFD4AF37),
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Atualizar',
-            onPressed: _syncAll,
-            icon: const Icon(Icons.refresh, color: Color(0xFFD4AF37)),
-          ),
-          IconButton(
-            tooltip: 'Sair',
-            onPressed: _logoutAccount,
-            icon: const Icon(Icons.logout, color: Colors.white70),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            color: const Color(0xFF18181B),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.circle,
-                  color: Colors.greenAccent,
-                  size: 9,
-                ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    _statusMsg,
-                    style: const TextStyle(
-                      color: Colors.white60,
-                      fontSize: 11,
-                    ),
-                  ),
-                ),
-                if (_loading)
-                  const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Color(0xFFD4AF37),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          Expanded(child: tabs[_tabIndex]),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFF111113),
-        indicatorColor: const Color(0xFFD4AF37).withOpacity(0.2),
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (index) {
-          setState(() => _tabIndex = index);
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: 'Início',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined),
-            selectedIcon: Icon(Icons.calendar_month),
-            label: 'Agenda',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.payments_outlined),
-            selectedIcon: Icon(Icons.payments),
-            label: 'Financeiro',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline),
-            selectedIcon: Icon(Icons.people),
-            label: 'Clientes',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.card_membership_outlined),
-            selectedIcon: Icon(Icons.card_membership),
-            label: 'Planos',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
-            label: 'Relatórios',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.content_cut_outlined),
-            selectedIcon: Icon(Icons.content_cut),
-            label: 'Equipe',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.list_alt_outlined),
-            selectedIcon: Icon(Icons.list_alt),
-            label: 'Serviços',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.block_outlined),
-            selectedIcon: Icon(Icons.block),
-            label: 'Bloqueios',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.access_time_outlined),
-            selectedIcon: Icon(Icons.access_time),
-            label: 'Horários',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Config.',
-          ),
-        ],
-      ),
-    );
-  }
-} 
-      
+}
