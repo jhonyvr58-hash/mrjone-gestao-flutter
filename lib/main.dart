@@ -1995,11 +1995,17 @@ void _onStartBackground(ServiceInstance service) async {
       if (!mounted) return;
       setState(() {
         _barbers = list;
-        final preservedIdx = _barbers.indexWhere((b) =>
-            _canonicalBarberKeyShared((b['name'] ?? '').toString()) ==
-            _canonicalBarberKeyShared(currentActiveName));
-        _selectedBarberTabIdx = preservedIdx >= 0 ? preservedIdx : 0;
-      });
+        final preservedIdx = 
+    _barbers.indexWhere((b) =>
+    _canonicalBarberKeyShared((b['name'] ?? 
+    '').toString()) ==
+    _canonicalBarberKeyShared(currentActiveName));
+             _selectedBarberTabIdx =
+                 preservedIdx >= 0 ? 
+   preservedIdx : 0;
+           });
+         } catch (e) {
+           debugPrint('Erro ao carregar barbeiros: $e');
 ``.      Future<void> _saveService(JsonMap service) async {
     final id = (service['id'] ?? '').toString().trim();
     final payload = Map<String, dynamic>.from(service)..remove('id');
