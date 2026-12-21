@@ -153,7 +153,7 @@ final List<JsonMap> kDefaultServices = [
     'active': true,
   },
   {
-       'id': 'def_srv_7',
+    'id': 'def_srv_7',
     'name': 'Pigmentação',
     'category': 'Barba & Acabamentos',
     'price': 15.0,
@@ -578,14 +578,6 @@ int _sharedTimeToMin(String raw) {
 }
 
 String _bookingDedupeKey(Map b, String firebaseKey) {
-  final date = _normalizeDateShared(_extractBookingDateRaw(b));
-  final time = _normalizeTimeShared(_extractBookingTimeRaw(b));
-  final barber = _canonicalBarberKeyShared(_extractBookingBarberRaw(b));
-
-  if (date.isNotEmpty && time.isNotEmpty) {
-    return 'slot:$date|$time\vert{}$barber';
-  }
-
   final explicitId = (b['bookingId'] ?? b['clientBookingId'] ?? b['uid'] ?? '')
       .toString()
       .trim();
@@ -593,7 +585,17 @@ String _bookingDedupeKey(Map b, String firebaseKey) {
     return 'id:${explicitId.toLowerCase()}';
   }
 
-  return 'fb:$firebaseKey';
+  final sourceNode = (b['_sourceNode'] ?? '').toString().trim();
+  final date = _normalizeDateShared(_extractBookingDateRaw(b));
+  final time = _normalizeTimeShared(_extractBookingTimeRaw(b));
+  final barber = _canonicalBarberKeyShared(_extractBookingBarberRaw(b));
+  final client = _normalizeNameShared(_extractBookingClientName(b));
+
+  if (date.isNotEmpty && time.isNotEmpty) {
+    return 'slot:$date|$time|$barber|$client|$sourceNode|$firebaseKey';
+  }
+
+  return 'fb:$sourceNode:$firebaseKey';
 }
 
 int _bookingStatusPriority(Map b) {
@@ -670,58 +672,9 @@ List<JsonMap> _deduplicateBookingsList(List<JsonMap> rawItems) {
     return _bookingStatusPriority(b).compareTo(_bookingStatusPriority(a));
   });
 
-  final List<JsonMap> nonOverlapping = [];
-  for (final candidate in sorted) {
-    final st =
-        (candidate['status'] ?? 'confirmado').toString().trim().toLowerCase();
-    if (st == 'cancelado' || st == 'cancelada') {
-      nonOverlapping.add(candidate);
-      continue;
-    }
-
-    final cDate = _normalizeDateShared(_extractBookingDateRaw(candidate));
-    final cBarber =
-        _canonicalBarberKeyShared(_extractBookingBarberRaw(candidate));
-    final cStart = _sharedTimeToMin(_extractBookingTimeRaw(candidate));
-    final cDur = int.tryParse('${candidate['duration'] ?? 40}') ?? 40;
-    final cEnd = cStart + (cDur > 0 ? cDur : 40);
-
-    if (cDate.isEmpty || cStart < 0) {
-      nonOverlapping.add(candidate);
-      continue;
-    }
-
-    final conflictIdx = nonOverlapping.indexWhere((kept) {
-      final kSt =
-          (kept['status'] ?? 'confirmado').toString().trim().toLowerCase();
-      if (kSt == 'cancelado' || kSt == 'cancelada') return false;
-      final kDate = _normalizeDateShared(_extractBookingDateRaw(kept));
-      final kBarber =
-          _canonicalBarberKeyShared(_extractBookingBarberRaw(kept));
-      if (kDate != cDate || kBarber != cBarber) return false;
-      final kStart = _sharedTimeToMin(_extractBookingTimeRaw(kept));
-      final kDur = int.tryParse('${kept['duration'] ?? 40}') ?? 40;
-      final kEnd = kStart + (kDur > 0 ? kDur : 40);
-      return cStart < kEnd && cEnd > kStart;
-    });
-
-    if (conflictIdx == -1) {
-      nonOverlapping.add(candidate);
-    } else {
-      final kept = nonOverlapping[conflictIdx];
-      final keptKeys = (kept['_mergedFirebaseKeys'] as List?)
-              ?.map((e) => e.toString())
-              .toList() ??
-          [];
-      final candKeys = (candidate['_mergedFirebaseKeys'] as List?)
-              ?.map((e) => e.toString())
-              .toList() ??
-          [];
-      kept['_mergedFirebaseKeys'] = {...keptKeys, ...candKeys}.toList();
-    }
-  }
-
-  return nonOverlapping;
+  // Mantém todos os registros deduplicados por chave/ID para não esconder
+  // horários ou dias de clientes durante a sincronização.
+  return sorted;
 }
 
 Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
@@ -782,7 +735,7 @@ Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
       mirrorPayload.remove('_sourceNode');
       mirrorPayload.remove('_mergedFirebaseKeys');
 
-      unawaited(_rtdbPut('/bookings/$mirrorId.json', mirrorPayload));
+      unawaited(_rtdbPatch('/bookings/$mirrorId.json', mirrorPayload));
       item['firebaseKey'] = mirrorId;
     }
   }
@@ -1002,8 +955,13 @@ Future<void> _syncPlanRulesToSiteRemote() async {
   } catch (_) {}
 }
 
-Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
+Future<void> _publishOccupiedSlotsFromBookings(
+  List<JsonMap> bookings, {
+  bool allowWipeEmpty = false,
+}) async {
   try {
+    if (bookings.isEmpty && !allowWipeEmpty) return;
+
     final Map<String, List<JsonMap>> byDate = {};
     final Map<String, Map<String, List<JsonMap>>> byBarberAndDate = {};
     final Map<String, JsonMap> activeSiteBookings = {};
@@ -1082,14 +1040,15 @@ Future<void> _publishOccupiedSlotsFromBookings(List<JsonMap> bookings) async {
       }
     }
     await Future.wait([
-      _rtdbPut('/occupied_slots.json', {
+      _rtdbPatch('/occupied_slots.json', {
         'byDate': byDate,
         'byBarberAndDate': byBarberAndDate,
         'slotMode': 'service_duration',
         'preventDoubleBooking': true,
         'updatedAt': DateTime.now().toIso8601String(),
       }),
-      _rtdbPut('/site_bookings.json', activeSiteBookings),
+      if (activeSiteBookings.isNotEmpty)
+        _rtdbPatch('/site_bookings.json', activeSiteBookings),
     ]);
   } catch (_) {}
 }
@@ -1703,7 +1662,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       });
     }
 
-    await _publishOccupiedSlotsFromBookings(remaining);
+    await _publishOccupiedSlotsFromBookings(remaining, allowWipeEmpty: true);
     await _publishAllConfigToSite(showFeedback: true);
     await _fetchBookings(silent: true);
   }
@@ -1821,18 +1780,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       final Set<String> allSignatures = {};
 
       for (final item in deduped) {
-        final mergedKeys = (item['_mergedFirebaseKeys'] as List?)
-                ?.map((e) => e.toString())
-                .toList() ??
-            [];
-        if (mergedKeys.length > 1) {
-          for (final extraKey in mergedKeys.skip(1)) {
-            unawaited(_rtdbDelete('/bookings/$extraKey.json'));
-            unawaited(_rtdbDelete('/site_bookings/$extraKey.json'));
-          }
-          item['_mergedFirebaseKeys'] = [mergedKeys.first];
-        }
-
         final fKey = (item['firebaseKey'] ?? '').toString();
         final sig = _bookingDedupeKey(item, fKey);
         allSignatures.add(sig);
@@ -2530,13 +2477,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     final cleanKeys = keys.where((k) => k.isNotEmpty).toSet().toList();
     if (cleanKeys.isEmpty) return;
 
-    final primaryKey = cleanKeys.first;
-    await _rtdbPatch('/bookings/$primaryKey.json', patch);
-
-    if (cleanKeys.length > 1) {
-      for (final extraKey in cleanKeys.skip(1)) {
-        await _rtdbDelete('/bookings/$extraKey.json');
-      }
+    for (final k in cleanKeys) {
+      await _rtdbPatch('/bookings/$k.json', patch);
     }
     await _publishAllConfigToSite();
   }
@@ -4313,3 +4255,4 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     );
   }
 }
+        
