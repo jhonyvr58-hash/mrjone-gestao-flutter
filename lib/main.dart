@@ -12,7 +12,7 @@ typedef JsonMap = Map<String, dynamic>;
 typedef IntMap = Map<String, int>;
 
 const String kFirebaseDbUrl =
-    'https://barbeariamrjone-f3e8a-default-rtdb.firebaseio.com';
+    'https://mrjone-agenda-v2-default-rtdb.firebaseio.com/';
 const Duration kHttpTimeout = Duration(seconds: 12);
 
 const String kDefaultAdminPass = '1234';
