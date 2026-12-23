@@ -586,22 +586,23 @@ int _sharedTimeToMin(String raw) {
 String _bookingDedupeKey(Map b, String firebaseKey) {
   final explicitId = (b['bookingId'] ?? b['clientBookingId'] ?? b['uid'] ?? '')
       .toString()
-      .trim();
-  if (explicitId.isNotEmpty) {
-    return 'id:${explicitId.toLowerCase()}';
+      .trim()
+      .toLowerCase();
+  if (explicitId.isNotEmpty && !explicitId.startsWith('site_')) {
+    return 'id:$explicitId';
   }
 
-  final sourceNode = (b['_sourceNode'] ?? '').toString().trim();
   final date = _normalizeDateShared(_extractBookingDateRaw(b));
   final time = _normalizeTimeShared(_extractBookingTimeRaw(b));
   final barber = _canonicalBarberKeyShared(_extractBookingBarberRaw(b));
   final client = _normalizeNameShared(_extractBookingClientName(b));
 
   if (date.isNotEmpty && time.isNotEmpty) {
-    return 'slot:$date\vert{}$time|$barber\vert{}$client|$sourceNode\vert{}$firebaseKey';
+    return 'slot:$date\vert{}$time|$barber\vert{}$client';
   }
 
-  return 'fb:$sourceNode:$firebaseKey';
+  if (explicitId.isNotEmpty) return 'id:$explicitId';
+  return 'fb:$firebaseKey';
 }
 
 int _bookingStatusPriority(Map b) {
@@ -726,6 +727,7 @@ Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
       final mirrorPayload = {
         ...item,
         'firebaseKey': mirrorId,
+        'bookingId': mirrorId,
         'clientName': clientName,
         'clientPhone': normPhone,
         'phone': normPhone,
@@ -746,6 +748,7 @@ Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
         }),
       );
       item['firebaseKey'] = mirrorId;
+      item['bookingId'] = mirrorId;
     }
   }
 
@@ -1147,7 +1150,6 @@ void _onStartBackground(ServiceInstance service) async {
       final knownSet = savedList.toSet();
 
       final deduped = await _fetchAllBookingsFromRemote();
-      await _publishOccupiedSlotsFromBookings(deduped);
 
       final List<String> currentSignatures = [];
       final List<JsonMap> brandNew = [];
@@ -1156,10 +1158,8 @@ void _onStartBackground(ServiceInstance service) async {
         final fKey = (item['firebaseKey'] ?? '').toString();
         final sig = _bookingDedupeKey(item, fKey);
         if (sig.isNotEmpty) currentSignatures.add(sig);
-        if (fKey.isNotEmpty) currentSignatures.add('fb:$fKey');
 
-        final alreadyKnown = (sig.isNotEmpty && knownSet.contains(sig)) ||
-            (fKey.isNotEmpty && knownSet.contains('fb:$fKey'));
+        final alreadyKnown = sig.isNotEmpty && knownSet.contains(sig);
         if (savedList.isNotEmpty && !alreadyKnown) {
           brandNew.add(item);
         }
@@ -1193,7 +1193,6 @@ void _onStartBackground(ServiceInstance service) async {
         currentSignatures.toSet().toList(),
       );
 
-      await _syncPlanRulesToSiteRemote();
       await _checkPlanExpiryRemindersBg(prefs);
     } catch (_) {
     } finally {
@@ -1202,7 +1201,7 @@ void _onStartBackground(ServiceInstance service) async {
   }
   await checkNewBookingsBg();
 
-  Timer.periodic(const Duration(seconds: 10), (_) async {
+  Timer.periodic(const Duration(seconds: 45), (_) async {
     await checkNewBookingsBg();
   });
 }
@@ -1377,16 +1376,14 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   void _startActiveSession() {
     _syncAll();
     _pollTimer?.cancel();
+    // Apenas verifica agendamentos periodicamente; não sobrescreve preços,
+    // serviços, barbeiros ou expediente no Firebase a cada poucos segundos.
     _pollTimer = Timer.periodic(
-      const Duration(seconds: 6),
+      const Duration(seconds: 30),
       (_) async {
-        await _fetchBookings(silent: true);
-        if (!_savingBarber) {
-          await _fetchBarbers();
+        if (!_publishingConfig && !_savingBarber) {
+          await _fetchBookings(silent: true);
         }
-        await _fetchCatalog();
-        await _fetchClientsAndPlanMembers();
-        await _fetchRemoteSettings(silent: true);
       },
     );
   }
@@ -1761,7 +1758,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _fetchClientsAndPlanMembers(),
       _fetchRemoteSettings(silent: false),
     ]);
-    await _publishAllConfigToSite();
     if (!mounted) return;
     setState(() {
       _loading = false;
@@ -1794,20 +1790,16 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         final fKey = (item['firebaseKey'] ?? '').toString();
         final sig = _bookingDedupeKey(item, fKey);
         if (sig.isNotEmpty) allSignatures.add(sig);
-        if (fKey.isNotEmpty) allSignatures.add('fb:$fKey');
 
-        final alreadyKnown = (sig.isNotEmpty && _knownSignatures.contains(sig)) ||
-            (fKey.isNotEmpty && _knownSignatures.contains('fb:$fKey'));
+        final alreadyKnown = sig.isNotEmpty && _knownSignatures.contains(sig);
 
         if (_firstLoadDone && !alreadyKnown) {
           brandNew.add(item);
         }
 
         if (sig.isNotEmpty) _knownSignatures.add(sig);
-        if (fKey.isNotEmpty) _knownSignatures.add('fb:$fKey');
         loaded.add(item);
       }
-      await _publishOccupiedSlotsFromBookings(loaded);
 
       await prefs.setStringList(
         kPrefKnownBookingKeys,
@@ -2493,7 +2485,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       await _rtdbPatch('/site_bookings/$k.json', patch);
       await _rtdbPatch('/agendamentos/$k.json', patch);
     }
-    await _publishAllConfigToSite();
+    await _publishOccupiedSlotsFromBookings(_bookings);
   }
 
   String _buildServiceSummary(Map b) {
@@ -2597,158 +2589,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                       onPressed: _checkPass,
                       child: const Text('ENTRAR NA GESTÃO',
                           style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    final List<Widget> tabs = [
-      _buildAgendaAndAccountingTab(),
-      _buildCatalogTab(),
-      _buildExpedienteTab(),
-      _buildClientsAndPlansTab(),
-      _buildBarbersTab(),
-      _buildSettingsTab(),
-    ];
-
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF141417),
-        title: const Text(
-          'MR JONE • GESTÃO COMPLETA',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.bold,
-            color: Color(0xFFF3D97E),
-          ),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Color(0xFFD4AF37)),
-            onPressed: _syncAll,
-          ),
-        ],
-      ),
-      body: IndexedStack(index: _tabIndex, children: tabs),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _tabIndex,
-        onTap: (idx) => setState(() => _tabIndex = idx),
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: const Color(0xFF141417),
-        selectedItemColor: const Color(0xFFD4AF37),
-        unselectedItemColor: Colors.white60,
-        selectedFontSize: 11,
-        unselectedFontSize: 10,
-        items: const [
-          BottomNavigationBarItem(
-              icon: Icon(Icons.calendar_view_day), label: 'Agenda/Caixa'),
-          BottomNavigationBarItem(
-              icon: Icon(Icons.attach_money), label: 'Preços'),
-          BottomNavigationBarItem(
-              icon: Icon(Icons.access_time), label: 'Horários'),
-          BottomNavigationBarItem(
-              icon: Icon(Icons.card_membership), label: 'Planos/Cli'),
-          BottomNavigationBarItem(
-              icon: Icon(Icons.people), label: 'Barbeiros'),
-          BottomNavigationBarItem(
-              icon: Icon(Icons.settings), label: 'Ajustes'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHeaderBanner() {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1A1915),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0x44D4AF37)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.sync, size: 16, color: Color(0xFFD4AF37)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _statusMsg,
-              style: const TextStyle(fontSize: 11, color: Colors.white70),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAgendaAndAccountingTab() {
-    final diario = _periodFinancialSummary('diario',
-        onlyCompleted: _onlyCompletedInAccounting);
-    final semanal = _periodFinancialSummary('semanal',
-        onlyCompleted: _onlyCompletedInAccounting);
-    final mensal = _periodFinancialSummary('mensal',
-        onlyCompleted: _onlyCompletedInAccounting);
-
-    final accountingFilteredBookings = _bookings.where((b) {
-      if (!_shouldCountBooking(b, onlyCompleted: _onlyCompletedInAccounting)) {
-        return false;
-      }
-      return _matchesPeriod(b, _accountingPeriodFilter);
-    }).toList();
-
-    return RefreshIndicator(
-      onRefresh: _syncAll,
-      child: ListView(
-        padding: const EdgeInsets.all(12),
-        children: [
-          _buildHeaderBanner(),
-          _buildScheduleGridSection(),
-          Card(
-            color: const Color(0xFF141417),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: const BorderSide(color: Color(0x44D4AF37)),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'DIVISÃO DE FATURAMENTO (BRUTO / BARBEIRO / BARBEARIA)',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFFF3D97E),
-                          ),
-                        ),
-                      ),
-                      Row(
-                        children: [
-                          const Text('Só concluídos',
-                              style: TextStyle(fontSize: 10)),
-                          Switch(
-                            value: _onlyCompletedInAccounting,
-                            activeThumbColor: const Color(0xFFD4AF37),
-                            onChanged: (v) =>
-                                setState(() => _onlyCompletedInAccounting = v),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  Table(
-                    border: TableBorder.all(color: const Color(0x33D4AF37)),
-                    columnWidths: const {
                       0: FlexColumnWidth(1.2),
                       1: FlexColumnWidth(1.1),
                       2: FlexColumnWidth(1.1),
@@ -3060,6 +2900,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
     final List<JsonMap> timeline = [];
     final List<JsonMap> dayBookings = [];
+    final Set<String> seenSlotKeys = {};
 
     for (final b in _bookings) {
       final st = (b['status'] ?? 'confirmado').toString().trim().toLowerCase();
@@ -3070,6 +2911,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
       final startM = _timeToMinutes(_extractBookingTimeRaw(b));
       if (startM == null) continue;
+      final slotDedup = '${_bookingDedupeKey(b, '')}|$startM';
+      if (!seenSlotKeys.add(slotDedup)) continue;
       final bDur = _bookingDurationMinutes(b);
       final endM = startM + bDur;
 
@@ -3819,7 +3662,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                 };
                 try {
                   await _rtdbPut('/bookings/$id.json', payload);
-                  await _publishAllConfigToSite();
+                  await _publishOccupiedSlotsFromBookings([..._bookings, payload]);
                   await _fetchBookings(silent: true);
                   if (ctx.mounted) Navigator.pop(ctx);
                 } catch (_) {
