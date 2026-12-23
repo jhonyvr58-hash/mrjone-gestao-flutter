@@ -152,7 +152,6 @@ final List<JsonMap> kDefaultServices = [
     'sessionsPerMonth': 1,
     'active': true,
   },
-];
   {
     'id': 'def_srv_7',
     'name': 'Pigmentação',
@@ -228,15 +227,10 @@ final List<JsonMap> kDefaultBarbers = [
 final FlutterLocalNotificationsPlugin kNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
 
-String _rtdbUrl(String path) {
-  final cleanPath = path.startsWith('/') ? path.substring(1) : path;
-  return '$kFirebaseDbUrl$cleanPath';
-}
-
 Future<http.Response> _rtdbGet(String path) async {
   try {
     return await http
-        .get(Uri.parse(_rtdbUrl(path)))
+        .get(Uri.parse('$kFirebaseDbUrl$path'))
         .timeout(kHttpTimeout);
   } catch (_) {
     return http.Response('null', 500);
@@ -246,7 +240,7 @@ Future<http.Response> _rtdbGet(String path) async {
 void _ensureFirebaseSuccess(http.Response response, String operation) {
   if (response.statusCode < 200 || response.statusCode >= 300) {
     throw http.ClientException(
-      'Firebase recusou a operação ($operation): HTTP ${response.statusCode}.',
+      'Firebase recusou a operação ($operation): HTTP${response.statusCode}.',
       response.request?.url,
     );
   }
@@ -255,7 +249,7 @@ void _ensureFirebaseSuccess(http.Response response, String operation) {
 Future<void> _rtdbPut(String path, Object body) async {
   final response = await http
       .put(
-        Uri.parse(_rtdbUrl(path)),
+        Uri.parse('$kFirebaseDbUrl$path'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(body),
       )
@@ -266,7 +260,7 @@ Future<void> _rtdbPut(String path, Object body) async {
 Future<void> _rtdbPatch(String path, JsonMap body) async {
   final response = await http
       .patch(
-        Uri.parse(_rtdbUrl(path)),
+        Uri.parse('$kFirebaseDbUrl$path'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(body),
       )
@@ -276,7 +270,7 @@ Future<void> _rtdbPatch(String path, JsonMap body) async {
 
 Future<void> _rtdbDelete(String path) async {
   final response = await http
-      .delete(Uri.parse(_rtdbUrl(path)))
+      .delete(Uri.parse('$kFirebaseDbUrl$path'))
       .timeout(kHttpTimeout);
   _ensureFirebaseSuccess(response, 'DELETE $path');
 }
@@ -286,7 +280,8 @@ double _parseMoneyValueShared(dynamic raw) {
   if (raw is num) return raw.toDouble();
   final clean = raw
       .toString()
-      .replaceAll(RegExp(r'r\$', caseSensitive: false), '')
+      .replaceAll('R\$', '')
+      .replaceAll('r\$', '')
       .replaceAll(' ', '')
       .replaceAll(',', '.')
       .replaceAll(RegExp(r'[^0-9\.\-]'), '');
@@ -313,7 +308,6 @@ String _normalizeNameShared(String raw) {
       .replaceAll(RegExp(r'[ç]'), 'c')
       .replaceAll(RegExp(r'\s+'), ' ');
 }
-
 String _canonicalBarberKeyShared(String raw) {
   final n = _normalizeNameShared(raw).replaceAll('.', '').trim();
   if (n.isEmpty ||
@@ -403,8 +397,7 @@ String _extractBookingClientName(Map b) {
     if (v.isNotEmpty) return v;
   }
   if (b['client'] is Map) {
-    final clientMap = b['client'] as Map;
-    final nested = (clientMap['name'] ?? clientMap['nome'] ?? '')
+    final nested = (b['client']['name'] ?? b['client']['nome'] ?? '')
         .toString()
         .trim();
     if (nested.isNotEmpty) return nested;
@@ -427,8 +420,7 @@ String _extractBookingClientPhone(Map b) {
     if (v.isNotEmpty) return v;
   }
   if (b['client'] is Map) {
-    final clientMap = b['client'] as Map;
-    final nested = (clientMap['phone'] ?? clientMap['whatsapp'] ?? '')
+    final nested = (b['client']['phone'] ?? b['client']['whatsapp'] ?? '')
         .toString()
         .trim();
     if (nested.isNotEmpty) return nested;
@@ -555,9 +547,9 @@ void _collectBookingLeavesRecursive(
 
     node.forEach((k, v) {
       final kStr = k.toString();
-      final parsedHint = _parseDateShared(kStr);
-      final nextDateHint =
-          parsedHint != null ? _formatDateBRShared(parsedHint) : parentDateHint;
+      final nextDateHint = _parseDateShared(kStr) != null
+          ? _formatDateBRShared(_parseDateShared(kStr)!)
+          : parentDateHint;
       final nextPath = pathPrefix.isEmpty ? kStr : '$pathPrefix/$kStr';
       _collectBookingLeavesRecursive(
         v,
@@ -599,16 +591,16 @@ String _bookingDedupeKey(Map b, String firebaseKey) {
     return 'id:${explicitId.toLowerCase()}';
   }
 
+  final sourceNode = (b['_sourceNode'] ?? '').toString().trim();
   final date = _normalizeDateShared(_extractBookingDateRaw(b));
   final time = _normalizeTimeShared(_extractBookingTimeRaw(b));
   final barber = _canonicalBarberKeyShared(_extractBookingBarberRaw(b));
   final client = _normalizeNameShared(_extractBookingClientName(b));
 
   if (date.isNotEmpty && time.isNotEmpty) {
-    return 'slot:$date|$time|$barber|$client';
+    return 'slot:$date\vert{}$time|$barber\vert{}$client|$sourceNode\vert{}$firebaseKey';
   }
 
-  final sourceNode = (b['_sourceNode'] ?? '').toString().trim();
   return 'fb:$sourceNode:$firebaseKey';
 }
 
@@ -937,15 +929,13 @@ Future<void> _syncPlanRulesToSiteRemote() async {
       final String allowedMode = isActive ? 'plan_only' : 'avulso_only';
       final bool blockAvulso = isActive;
 
-      try {
-        await _rtdbPatch('/plan_members/$key.json', {
-          'isExpired': isExpired,
-          'isValidNow': isActive,
-          'blockAvulsoOnSite': blockAvulso,
-          'allowedModeOnSite': allowedMode,
-          'lastCheckedAt': DateTime.now().toIso8601String(),
-        });
-      } catch (_) {}
+      await _rtdbPatch('/plan_members/$key.json', {
+        'isExpired': isExpired,
+        'isValidNow': isActive,
+        'blockAvulsoOnSite': blockAvulso,
+        'allowedModeOnSite': allowedMode,
+        'lastCheckedAt': DateTime.now().toIso8601String(),
+      });
 
       final normPhone = _normalizePhoneShared((m['phone'] ?? '').toString());
       final normName = _normalizeNameShared((m['clientName'] ?? '').toString());
@@ -1057,7 +1047,6 @@ Future<void> _publishOccupiedSlotsFromBookings(
         };
       }
     }
-
     await Future.wait([
       _rtdbPatch('/occupied_slots.json', {
         'byDate': byDate,
@@ -1071,7 +1060,6 @@ Future<void> _publishOccupiedSlotsFromBookings(
     ]);
   } catch (_) {}
 }
-
 bool _bgChecking = false;
 
 Future<void> _checkPlanExpiryRemindersBg(SharedPreferences prefs) async {
@@ -1114,32 +1102,30 @@ Future<void> _checkPlanExpiryRemindersBg(SharedPreferences prefs) async {
             ? 'Olá $clientName! Seu *$planName* na *Barbearia Mr Jone* vence *HOJE ($expStr)*. Renove agora!'
             : 'Olá $clientName! Lembrete automático da *Barbearia Mr Jone*: seu *$planName* vence em *$daysLeft dia(s)* ($expStr).';
 
-        try {
-          await _rtdbPut(
-            '/auto_reminders_queue/rem_${DateTime.now().millisecondsSinceEpoch}_$notifId.json',
-            {
-              'memberId': key,
-              'clientName': clientName,
-              'phone': phone,
-              'planName': planName,
-              'expiresAt': expStr,
-              'daysLeft': daysLeft,
-              'message': msgText,
-              'status': 'disparado_automatico',
-              'createdAt': DateTime.now().toIso8601String(),
-            },
-          );
+        await _rtdbPut(
+          '/auto_reminders_queue/rem_${DateTime.now().millisecondsSinceEpoch}_$notifId.json',
+          {
+            'memberId': key,
+            'clientName': clientName,
+            'phone': phone,
+            'planName': planName,
+            'expiresAt': expStr,
+            'daysLeft': daysLeft,
+            'message': msgText,
+            'status': 'disparado_automatico',
+            'createdAt': DateTime.now().toIso8601String(),
+          },
+        );
 
-          await _showBookingNotification(
-            'Vencimento de Plano • $clientName',
-            daysLeft == 0
-                ? '$planName vence HOJE ($expStr)!'
-                : '$planName vence em $daysLeft dia(s) ($expStr).',
-            notifId++,
-          );
+        await _showBookingNotification(
+          'Vencimento de Plano • $clientName',
+          daysLeft == 0
+              ? '$planName vence HOJE ($expStr)!'
+              : '$planName vence em $daysLeft dia(s) ($expStr).',
+          notifId++,
+        );
 
-          sentSet.add(dedupeReminderKey);
-        } catch (_) {}
+        sentSet.add(dedupeReminderKey);
       }
     }
 
@@ -1214,7 +1200,6 @@ void _onStartBackground(ServiceInstance service) async {
       _bgChecking = false;
     }
   }
-
   await checkNewBookingsBg();
 
   Timer.periodic(const Duration(seconds: 10), (_) async {
@@ -1246,11 +1231,7 @@ Future<void> _initBackgroundService() async {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _initNotifications();
-  try {
-    await _initBackgroundService();
-  } catch (e) {
-    debugPrint('Falha ao iniciar serviço em segundo plano: $e');
-  }
+  await _initBackgroundService();
   runApp(const MrJoneGestaoApp());
 }
 
@@ -1390,9 +1371,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     for (final c in _expControllers.values) {
       c.dispose();
     }
-    _expControllers.clear();
     super.dispose();
   }
+
   void _startActiveSession() {
     _syncAll();
     _pollTimer?.cancel();
@@ -1449,8 +1430,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     }
 
     if (!mounted) return;
-    _expediente = loadedExp;
-    _rebuildExpedienteControllers();
     setState(() {
       if (savedPass != null && savedPass.trim().isNotEmpty) {
         _adminPass = savedPass.trim();
@@ -1458,9 +1437,11 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _newPassController.text = _adminPass;
       _gridServiceDurationMinutes = savedDur > 0 ? savedDur : 0;
       _gridSelectedServiceId = savedDur > 0 ? _gridSelectedServiceId : 'all';
+      _expediente = loadedExp;
       _pauses = loadedPauses;
       _unlocked = wasLoggedIn;
     });
+    _rebuildExpedienteControllers();
 
     if (wasLoggedIn) {
       _startActiveSession();
@@ -1605,8 +1586,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   Future<void> _saveNewAdminPass(String newPass) async {
     final clean = newPass.trim();
     if (clean.isEmpty) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Introduza uma senha válida.')),
+        const SnackBar(content: Text('Introduza uma palavra-passe válida.')),
       );
       return;
     }
@@ -1618,7 +1600,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _newPassController.text = clean;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Nova senha guardada com sucesso!')),
+      const SnackBar(content: Text('Nova palavra-passe guardada com sucesso!')),
     );
   }
 
@@ -1630,8 +1612,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       setState(() => _unlocked = true);
       _startActiveSession();
     } else {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Senha incorreta.')),
+        const SnackBar(content: Text('Palavra-passe incorreta.')),
       );
     }
   }
@@ -1769,7 +1752,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   Future<void> _syncAll() async {
     setState(() {
       _loading = true;
-      _statusMsg = 'Buscando marcações do site e sincronizando...';
+      _statusMsg = 'A puxar marcações do site e sincronizar...';
     });
     await Future.wait([
       _fetchBookings(silent: true),
@@ -1794,7 +1777,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     if (!silent) {
       setState(() {
         _loading = true;
-        _statusMsg = 'Buscando marcações do site...';
+        _statusMsg = 'A puxar marcações do site...';
       });
     }
     try {
@@ -1840,7 +1823,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         final timeLbl = _extractBookingTimeRaw(novo);
         final barber = _extractBookingBarberRaw(novo);
 
-        await _upsertClientRemote(
+        await _upsertClientFromBooking(
           name: client,
           phone: phone,
           bookingDate: dateLbl,
@@ -1853,10 +1836,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           '$dateLbl às $timeLbl ($barber)',
           notifId++,
         );
-      }
-
-      if (brandNew.isNotEmpty) {
-        await _fetchClientsAndPlanMembers();
       }
 
       if (!mounted) return;
@@ -1946,7 +1925,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
               if (item['active'] == false) return;
               final name = (item['name'] ?? '').toString().trim();
               if (name.isEmpty) return;
-              final parsedComm = _parseMoneyValueShared(item['commission'] ?? 50.0);
+              final parsedComm =
+                  _parseMoneyValueShared(item['commission'] ?? 50.0);
               item['commission'] =
                   (parsedComm <= 0 ? 50.0 : parsedComm).clamp(0.0, 100.0);
               byCanonical[_canonicalBarberKeyShared(name)] = item;
@@ -2031,7 +2011,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _savingBarber = false;
     }
   }
-
   Future<void> _deleteBarber(JsonMap barber) async {
     final id = (barber['id'] ?? '').toString().trim();
     final bName = (barber['name'] ?? 'Barbeiro').toString();
@@ -2310,21 +2289,22 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     }
     return false;
   }
-
   double _lookupPriceByServiceName(String rawName) {
     final norm = _normalizeNameShared(rawName);
     if (norm.isEmpty) return 0.0;
 
     for (final s in _services) {
       final sn = _normalizeNameShared((s['name'] ?? '').toString());
-      if (sn == norm || (sn.isNotEmpty && (sn.contains(norm) || norm.contains(sn)))) {
+      if (sn == norm ||
+          (sn.isNotEmpty && (sn.contains(norm) || norm.contains(sn)))) {
         final p = _parseMoneyValueShared(s['price']);
         if (p > 0) return p;
       }
     }
     for (final pItem in _plans) {
       final pn = _normalizeNameShared((pItem['name'] ?? '').toString());
-      if (pn == norm || (pn.isNotEmpty && (pn.contains(norm) || norm.contains(pn)))) {
+      if (pn == norm ||
+          (pn.isNotEmpty && (pn.contains(norm) || norm.contains(pn)))) {
         final pr = _parseMoneyValueShared(pItem['price']);
         final sess = int.tryParse('${pItem['sessionsPerMonth'] ?? 4}') ?? 4;
         if (pr > 0) return pr / (sess <= 0 ? 4 : sess);
@@ -2462,7 +2442,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     }
     return true;
   }
-
   JsonMap _periodFinancialSummary(
     String period, {
     bool onlyCompleted = true,
@@ -2595,9 +2574,10 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   TextField(
                     controller: _passController,
                     obscureText: true,
+                    keyboardType: TextInputType.number,
                     onSubmitted: (_) => _checkPass(),
                     decoration: InputDecoration(
-                      labelText: 'Senha Admin',
+                      labelText: 'Palavra-passe Admin',
                       prefixIcon: const Icon(Icons.lock_outline,
                           color: Color(0xFFD4AF37)),
                       border: OutlineInputBorder(
@@ -2848,7 +2828,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                             ),
                           ),
                           Text(
-                            'Bruto: R\$ ${total.toStringAsFixed(2)} | Barbeiro: R\$ ${com.toStringAsFixed(2)} \vert{} Casa: R\$${shop.toStringAsFixed(2)}',
+                            'Bruto: R\$ ${total.toStringAsFixed(2)} | Brb: R\$ ${com.toStringAsFixed(2)} | Casa: R\$ ${shop.toStringAsFixed(2)}',
                             style: const TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
@@ -2882,6 +2862,45 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           padding: const EdgeInsets.all(6),
           child: Text(
             'R\$ ${(data['faturamento'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.greenAccent),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['comissao'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.orangeAccent),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: Text(
+            'R\$ ${(data['barbearia'] as double).toStringAsFixed(2)}',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: Colors.lightBlueAccent),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _periodChip(String key, String label) {
+    final selected = _accountingPeriodFilter == key;
+    return ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 11)),
+      selected: selected,
+      selectedColor: const Color(0xFFD4AF37),
+      labelStyle: TextStyle(
+        color: selected ? Colors.black : Colors.white,
+        fontWeight: FontWeight.bold,
       ),
       onSelected: (_) => setState(() => _accountingPeriodFilter = key),
     );
@@ -3174,7 +3193,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     timeline.sort((a, b) => (a['startMin'] as int).compareTo(b['startMin'] as int));
     return timeline;
   }
-
   List<Widget> _buildGridRowsForSingleBarber(
     DateTime day,
     String barberName,
@@ -3234,7 +3252,11 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
       final int slotDur = endM - startM;
       final List<JsonMap> fittingServices =
-          (item['fittingServices'] as List?)?.whereType().map((e) => JsonMap.from(e)).toList() ?? [];
+          (item['fittingServices'] as List?)
+                  ?.whereType()
+                  .map((e) => JsonMap.from(e))
+                  .toList() ??
+              [];
 
       rows.add(
         Container(
@@ -4326,7 +4348,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           controller: _newPassController,
           obscureText: true,
           decoration:
-              const InputDecoration(labelText: 'Nova senha admin'),
+              const InputDecoration(labelText: 'Nova palavra-passe admin'),
         ),
         ElevatedButton(
           onPressed: () => _saveNewAdminPass(_newPassController.text),
