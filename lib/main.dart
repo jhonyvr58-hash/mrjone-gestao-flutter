@@ -4175,6 +4175,29 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     roleCtrl.dispose();
     commCtrl.dispose();
   }
+  Widget _buildHeaderBanner() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1A1915),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0x44D4AF37)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.sync, size: 16, color: Color(0xFFD4AF37)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _statusMsg,
+              style: const TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildSettingsTab() {
     return ListView(
