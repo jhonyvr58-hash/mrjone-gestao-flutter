@@ -2679,14 +2679,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                       ),
                     );
                   }),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+                 }
 
   TableRow _buildAccountingTableRow(String label, JsonMap data) {
     return TableRow(
