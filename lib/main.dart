@@ -152,6 +152,7 @@ final List<JsonMap> kDefaultServices = [
     'sessionsPerMonth': 1,
     'active': true,
   },
+];
   {
     'id': 'def_srv_7',
     'name': 'Pigmentação',
@@ -227,44 +228,57 @@ final List<JsonMap> kDefaultBarbers = [
 final FlutterLocalNotificationsPlugin kNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
 
+String _rtdbUrl(String path) {
+  final cleanPath = path.startsWith('/') ? path.substring(1) : path;
+  return '$kFirebaseDbUrl$cleanPath';
+}
+
 Future<http.Response> _rtdbGet(String path) async {
   try {
     return await http
-        .get(Uri.parse('$kFirebaseDbUrl$path'))
+        .get(Uri.parse(_rtdbUrl(path)))
         .timeout(kHttpTimeout);
   } catch (_) {
     return http.Response('null', 500);
   }
 }
 
+void _ensureFirebaseSuccess(http.Response response, String operation) {
+  if (response.statusCode < 200 || response.statusCode >= 300) {
+    throw http.ClientException(
+      'Firebase recusou a operação ($operation): HTTP ${response.statusCode}.',
+      response.request?.url,
+    );
+  }
+}
+
 Future<void> _rtdbPut(String path, Object body) async {
-  try {
-    await http
-        .put(
-          Uri.parse('$kFirebaseDbUrl$path'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(body),
-        )
-        .timeout(kHttpTimeout);
-  } catch (_) {}
+  final response = await http
+      .put(
+        Uri.parse(_rtdbUrl(path)),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      )
+      .timeout(kHttpTimeout);
+  _ensureFirebaseSuccess(response, 'PUT $path');
 }
 
 Future<void> _rtdbPatch(String path, JsonMap body) async {
-  try {
-    await http
-        .patch(
-          Uri.parse('$kFirebaseDbUrl$path'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(body),
-        )
-        .timeout(kHttpTimeout);
-  } catch (_) {}
+  final response = await http
+      .patch(
+        Uri.parse(_rtdbUrl(path)),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      )
+      .timeout(kHttpTimeout);
+  _ensureFirebaseSuccess(response, 'PATCH $path');
 }
 
 Future<void> _rtdbDelete(String path) async {
-  try {
-    await http.delete(Uri.parse('$kFirebaseDbUrl$path')).timeout(kHttpTimeout);
-  } catch (_) {}
+  final response = await http
+      .delete(Uri.parse(_rtdbUrl(path)))
+      .timeout(kHttpTimeout);
+  _ensureFirebaseSuccess(response, 'DELETE $path');
 }
 
 double _parseMoneyValueShared(dynamic raw) {
@@ -272,8 +286,7 @@ double _parseMoneyValueShared(dynamic raw) {
   if (raw is num) return raw.toDouble();
   final clean = raw
       .toString()
-      .replaceAll('R\$', '')
-      .replaceAll('r\$', '')
+      .replaceAll(RegExp(r'r\$', caseSensitive: false), '')
       .replaceAll(' ', '')
       .replaceAll(',', '.')
       .replaceAll(RegExp(r'[^0-9\.\-]'), '');
@@ -390,7 +403,8 @@ String _extractBookingClientName(Map b) {
     if (v.isNotEmpty) return v;
   }
   if (b['client'] is Map) {
-    final nested = (b['client']['name'] ?? b['client']['nome'] ?? '')
+    final clientMap = b['client'] as Map;
+    final nested = (clientMap['name'] ?? clientMap['nome'] ?? '')
         .toString()
         .trim();
     if (nested.isNotEmpty) return nested;
@@ -413,7 +427,8 @@ String _extractBookingClientPhone(Map b) {
     if (v.isNotEmpty) return v;
   }
   if (b['client'] is Map) {
-    final nested = (b['client']['phone'] ?? b['client']['whatsapp'] ?? '')
+    final clientMap = b['client'] as Map;
+    final nested = (clientMap['phone'] ?? clientMap['whatsapp'] ?? '')
         .toString()
         .trim();
     if (nested.isNotEmpty) return nested;
@@ -450,7 +465,6 @@ String _normalizeTimeShared(String raw) {
   }
   return clean.toLowerCase();
 }
-
 String _normalizeDateShared(String raw) {
   final parsed = _parseDateShared(raw);
   if (parsed != null) {
@@ -541,9 +555,9 @@ void _collectBookingLeavesRecursive(
 
     node.forEach((k, v) {
       final kStr = k.toString();
-      final nextDateHint = _parseDateShared(kStr) != null
-          ? _formatDateBRShared(_parseDateShared(kStr)!)
-          : parentDateHint;
+      final parsedHint = _parseDateShared(kStr);
+      final nextDateHint =
+          parsedHint != null ? _formatDateBRShared(parsedHint) : parentDateHint;
       final nextPath = pathPrefix.isEmpty ? kStr : '$pathPrefix/$kStr';
       _collectBookingLeavesRecursive(
         v,
@@ -585,16 +599,16 @@ String _bookingDedupeKey(Map b, String firebaseKey) {
     return 'id:${explicitId.toLowerCase()}';
   }
 
-  final sourceNode = (b['_sourceNode'] ?? '').toString().trim();
   final date = _normalizeDateShared(_extractBookingDateRaw(b));
   final time = _normalizeTimeShared(_extractBookingTimeRaw(b));
   final barber = _canonicalBarberKeyShared(_extractBookingBarberRaw(b));
   final client = _normalizeNameShared(_extractBookingClientName(b));
 
   if (date.isNotEmpty && time.isNotEmpty) {
-    return 'slot:$date|$time|$barber|$client|$sourceNode|$firebaseKey';
+    return 'slot:$date|$time|$barber|$client';
   }
 
+  final sourceNode = (b['_sourceNode'] ?? '').toString().trim();
   return 'fb:$sourceNode:$firebaseKey';
 }
 
@@ -672,8 +686,6 @@ List<JsonMap> _deduplicateBookingsList(List<JsonMap> rawItems) {
     return _bookingStatusPriority(b).compareTo(_bookingStatusPriority(a));
   });
 
-  // Mantém todos os registros deduplicados por chave/ID para não esconder
-  // horários ou dias de clientes durante a sincronização.
   return sorted;
 }
 
@@ -735,7 +747,12 @@ Future<List<JsonMap>> _fetchAllBookingsFromRemote() async {
       mirrorPayload.remove('_sourceNode');
       mirrorPayload.remove('_mergedFirebaseKeys');
 
-      unawaited(_rtdbPatch('/bookings/$mirrorId.json', mirrorPayload));
+      unawaited(
+        _rtdbPatch('/bookings/$mirrorId.json', mirrorPayload)
+            .catchError((Object error) {
+          debugPrint('Falha ao espelhar agendamento no Firebase: $error');
+        }),
+      );
       item['firebaseKey'] = mirrorId;
     }
   }
@@ -749,7 +766,6 @@ Future<void> _initNotifications() async {
 
   const InitializationSettings initSettings =
       InitializationSettings(android: androidSettings);
-
   await kNotificationsPlugin.initialize(initSettings);
 
   final androidImpl = kNotificationsPlugin
@@ -921,13 +937,15 @@ Future<void> _syncPlanRulesToSiteRemote() async {
       final String allowedMode = isActive ? 'plan_only' : 'avulso_only';
       final bool blockAvulso = isActive;
 
-      await _rtdbPatch('/plan_members/$key.json', {
-        'isExpired': isExpired,
-        'isValidNow': isActive,
-        'blockAvulsoOnSite': blockAvulso,
-        'allowedModeOnSite': allowedMode,
-        'lastCheckedAt': DateTime.now().toIso8601String(),
-      });
+      try {
+        await _rtdbPatch('/plan_members/$key.json', {
+          'isExpired': isExpired,
+          'isValidNow': isActive,
+          'blockAvulsoOnSite': blockAvulso,
+          'allowedModeOnSite': allowedMode,
+          'lastCheckedAt': DateTime.now().toIso8601String(),
+        });
+      } catch (_) {}
 
       final normPhone = _normalizePhoneShared((m['phone'] ?? '').toString());
       final normName = _normalizeNameShared((m['clientName'] ?? '').toString());
@@ -1039,6 +1057,7 @@ Future<void> _publishOccupiedSlotsFromBookings(
         };
       }
     }
+
     await Future.wait([
       _rtdbPatch('/occupied_slots.json', {
         'byDate': byDate,
@@ -1095,30 +1114,32 @@ Future<void> _checkPlanExpiryRemindersBg(SharedPreferences prefs) async {
             ? 'Olá $clientName! Seu *$planName* na *Barbearia Mr Jone* vence *HOJE ($expStr)*. Renove agora!'
             : 'Olá $clientName! Lembrete automático da *Barbearia Mr Jone*: seu *$planName* vence em *$daysLeft dia(s)* ($expStr).';
 
-        await _rtdbPut(
-          '/auto_reminders_queue/rem_${DateTime.now().millisecondsSinceEpoch}_$notifId.json',
-          {
-            'memberId': key,
-            'clientName': clientName,
-            'phone': phone,
-            'planName': planName,
-            'expiresAt': expStr,
-            'daysLeft': daysLeft,
-            'message': msgText,
-            'status': 'disparado_automatico',
-            'createdAt': DateTime.now().toIso8601String(),
-          },
-        );
+        try {
+          await _rtdbPut(
+            '/auto_reminders_queue/rem_${DateTime.now().millisecondsSinceEpoch}_$notifId.json',
+            {
+              'memberId': key,
+              'clientName': clientName,
+              'phone': phone,
+              'planName': planName,
+              'expiresAt': expStr,
+              'daysLeft': daysLeft,
+              'message': msgText,
+              'status': 'disparado_automatico',
+              'createdAt': DateTime.now().toIso8601String(),
+            },
+          );
 
-        await _showBookingNotification(
-          'Vencimento de Plano • $clientName',
-          daysLeft == 0
-              ? '$planName vence HOJE ($expStr)!'
-              : '$planName vence em $daysLeft dia(s) ($expStr).',
-          notifId++,
-        );
+          await _showBookingNotification(
+            'Vencimento de Plano • $clientName',
+            daysLeft == 0
+                ? '$planName vence HOJE ($expStr)!'
+                : '$planName vence em $daysLeft dia(s) ($expStr).',
+            notifId++,
+          );
 
-        sentSet.add(dedupeReminderKey);
+          sentSet.add(dedupeReminderKey);
+        } catch (_) {}
       }
     }
 
@@ -1148,11 +1169,11 @@ void _onStartBackground(ServiceInstance service) async {
       for (final item in deduped) {
         final fKey = (item['firebaseKey'] ?? '').toString();
         final sig = _bookingDedupeKey(item, fKey);
-        currentSignatures.add(sig);
-        currentSignatures.add('fb:$fKey');
+        if (sig.isNotEmpty) currentSignatures.add(sig);
+        if (fKey.isNotEmpty) currentSignatures.add('fb:$fKey');
 
-        final alreadyKnown =
-            knownSet.contains(sig) || knownSet.contains('fb:$fKey');
+        final alreadyKnown = (sig.isNotEmpty && knownSet.contains(sig)) ||
+            (fKey.isNotEmpty && knownSet.contains('fb:$fKey'));
         if (savedList.isNotEmpty && !alreadyKnown) {
           brandNew.add(item);
         }
@@ -1193,6 +1214,7 @@ void _onStartBackground(ServiceInstance service) async {
       _bgChecking = false;
     }
   }
+
   await checkNewBookingsBg();
 
   Timer.periodic(const Duration(seconds: 10), (_) async {
@@ -1224,7 +1246,11 @@ Future<void> _initBackgroundService() async {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _initNotifications();
-  await _initBackgroundService();
+  try {
+    await _initBackgroundService();
+  } catch (e) {
+    debugPrint('Falha ao iniciar serviço em segundo plano: $e');
+  }
   runApp(const MrJoneGestaoApp());
 }
 
@@ -1364,9 +1390,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     for (final c in _expControllers.values) {
       c.dispose();
     }
+    _expControllers.clear();
     super.dispose();
   }
-
   void _startActiveSession() {
     _syncAll();
     _pollTimer?.cancel();
@@ -1423,6 +1449,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     }
 
     if (!mounted) return;
+    _expediente = loadedExp;
+    _rebuildExpedienteControllers();
     setState(() {
       if (savedPass != null && savedPass.trim().isNotEmpty) {
         _adminPass = savedPass.trim();
@@ -1430,11 +1458,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _newPassController.text = _adminPass;
       _gridServiceDurationMinutes = savedDur > 0 ? savedDur : 0;
       _gridSelectedServiceId = savedDur > 0 ? _gridSelectedServiceId : 'all';
-      _expediente = loadedExp;
       _pauses = loadedPauses;
       _unlocked = wasLoggedIn;
     });
-    _rebuildExpedienteControllers();
 
     if (wasLoggedIn) {
       _startActiveSession();
@@ -1580,7 +1606,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     final clean = newPass.trim();
     if (clean.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Introduza uma palavra-passe válida.')),
+        const SnackBar(content: Text('Introduza uma senha válida.')),
       );
       return;
     }
@@ -1592,7 +1618,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _newPassController.text = clean;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Nova palavra-passe guardada com sucesso!')),
+      const SnackBar(content: Text('Nova senha guardada com sucesso!')),
     );
   }
 
@@ -1605,7 +1631,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       _startActiveSession();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Palavra-passe incorreta.')),
+        const SnackBar(content: Text('Senha incorreta.')),
       );
     }
   }
@@ -1645,9 +1671,11 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     final keys = _allKeysForBooking(b);
     for (final String k in keys) {
       if (k.isNotEmpty) {
-        await _rtdbDelete('/bookings/$k.json');
-        await _rtdbDelete('/site_bookings/$k.json');
-        await _rtdbDelete('/agendamentos/$k.json');
+        try {
+          await _rtdbDelete('/bookings/$k.json');
+          await _rtdbDelete('/site_bookings/$k.json');
+          await _rtdbDelete('/agendamentos/$k.json');
+        } catch (_) {}
       }
     }
 
@@ -1741,7 +1769,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   Future<void> _syncAll() async {
     setState(() {
       _loading = true;
-      _statusMsg = 'A puxar marcações do site e sincronizar...';
+      _statusMsg = 'Buscando marcações do site e sincronizando...';
     });
     await Future.wait([
       _fetchBookings(silent: true),
@@ -1766,7 +1794,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     if (!silent) {
       setState(() {
         _loading = true;
-        _statusMsg = 'A puxar marcações do site...';
+        _statusMsg = 'Buscando marcações do site...';
       });
     }
     try {
@@ -1782,18 +1810,18 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       for (final item in deduped) {
         final fKey = (item['firebaseKey'] ?? '').toString();
         final sig = _bookingDedupeKey(item, fKey);
-        allSignatures.add(sig);
-        allSignatures.add('fb:$fKey');
+        if (sig.isNotEmpty) allSignatures.add(sig);
+        if (fKey.isNotEmpty) allSignatures.add('fb:$fKey');
 
-        final alreadyKnown = _knownSignatures.contains(sig) ||
-            _knownSignatures.contains('fb:$fKey');
+        final alreadyKnown = (sig.isNotEmpty && _knownSignatures.contains(sig)) ||
+            (fKey.isNotEmpty && _knownSignatures.contains('fb:$fKey'));
 
         if (_firstLoadDone && !alreadyKnown) {
           brandNew.add(item);
         }
 
-        _knownSignatures.add(sig);
-        _knownSignatures.add('fb:$fKey');
+        if (sig.isNotEmpty) _knownSignatures.add(sig);
+        if (fKey.isNotEmpty) _knownSignatures.add('fb:$fKey');
         loaded.add(item);
       }
       await _publishOccupiedSlotsFromBookings(loaded);
@@ -1812,7 +1840,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         final timeLbl = _extractBookingTimeRaw(novo);
         final barber = _extractBookingBarberRaw(novo);
 
-        await _upsertClientFromBooking(
+        await _upsertClientRemote(
           name: client,
           phone: phone,
           bookingDate: dateLbl,
@@ -1825,6 +1853,10 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           '$dateLbl às $timeLbl ($barber)',
           notifId++,
         );
+      }
+
+      if (brandNew.isNotEmpty) {
+        await _fetchClientsAndPlanMembers();
       }
 
       if (!mounted) return;
@@ -2233,7 +2265,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
   bool _sameBarberName(String? a, String? b) {
     final x = _canonicalBarberKeyShared(a ?? '');
     final y = _canonicalBarberKeyShared(b ?? '');
-    if (x.isEmpty || y.isEmpty) return true;
+    if (x.isEmpty || y.isEmpty) return false;
     return x == y;
   }
 
@@ -2399,7 +2431,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
   bool _matchesPeriod(Map b, String period) {
     final dt = _parseBookingDate(b);
-    if (dt == null) return true;
+    if (dt == null) return false;
 
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -2479,6 +2511,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
     for (final k in cleanKeys) {
       await _rtdbPatch('/bookings/$k.json', patch);
+      await _rtdbPatch('/site_bookings/$k.json', patch);
+      await _rtdbPatch('/agendamentos/$k.json', patch);
     }
     await _publishAllConfigToSite();
   }
@@ -2561,10 +2595,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   TextField(
                     controller: _passController,
                     obscureText: true,
-                    keyboardType: TextInputType.number,
                     onSubmitted: (_) => _checkPass(),
                     decoration: InputDecoration(
-                      labelText: 'Palavra-passe Admin',
+                      labelText: 'Senha Admin',
                       prefixIcon: const Icon(Icons.lock_outline,
                           color: Color(0xFFD4AF37)),
                       border: OutlineInputBorder(
@@ -2815,7 +2848,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                             ),
                           ),
                           Text(
-                            'Bruto: R\$ ${total.toStringAsFixed(2)} | Brb: R\$ ${com.toStringAsFixed(2)} | Casa: R\$ ${shop.toStringAsFixed(2)}',
+                            'Bruto: R\$ ${total.toStringAsFixed(2)} | Barbeiro: R\$ ${com.toStringAsFixed(2)} \vert{} Casa: R\$${shop.toStringAsFixed(2)}',
                             style: const TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
@@ -2849,45 +2882,6 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           padding: const EdgeInsets.all(6),
           child: Text(
             'R\$ ${(data['faturamento'] as double).toStringAsFixed(2)}',
-            style: const TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: Colors.greenAccent),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(6),
-          child: Text(
-            'R\$ ${(data['comissao'] as double).toStringAsFixed(2)}',
-            style: const TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: Colors.orangeAccent),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(6),
-          child: Text(
-            'R\$ ${(data['barbearia'] as double).toStringAsFixed(2)}',
-            style: const TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: Colors.lightBlueAccent),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _periodChip(String key, String label) {
-    final selected = _accountingPeriodFilter == key;
-    return ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 11)),
-      selected: selected,
-      selectedColor: const Color(0xFFD4AF37),
-      labelStyle: TextStyle(
-        color: selected ? Colors.black : Colors.white,
-        fontWeight: FontWeight.bold,
       ),
       onSelected: (_) => setState(() => _accountingPeriodFilter = key),
     );
@@ -2996,15 +2990,25 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                 icon: Icons.check_circle_outline,
                 color: Colors.greenAccent,
                 onTap: () async {
-                  final resolvedVal = _calcBookingValue(bk);
-                  await _patchBookingKeys(_allKeysForBooking(bk), {
-                    'status': 'concluído',
-                    'attended': true,
-                    'price': resolvedVal,
-                    'total': resolvedVal,
-                    'completedAt': DateTime.now().toIso8601String(),
-                  });
-                  await _fetchBookings(silent: true);
+                  try {
+                    final resolvedVal = _calcBookingValue(bk);
+                    await _patchBookingKeys(_allKeysForBooking(bk), {
+                      'status': 'concluído',
+                      'attended': true,
+                      'price': resolvedVal,
+                      'total': resolvedVal,
+                      'completedAt': DateTime.now().toIso8601String(),
+                    });
+                    await _fetchBookings(silent: true);
+                  } catch (_) {
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        backgroundColor: Colors.redAccent,
+                        content: Text('Falha ao concluir agendamento.'),
+                      ),
+                    );
+                  }
                 },
               ),
               _miniActionBtn(
@@ -3230,7 +3234,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
 
       final int slotDur = endM - startM;
       final List<JsonMap> fittingServices =
-          (item['fittingServices'] as List?)?.cast<JsonMap>() ?? [];
+          (item['fittingServices'] as List?)?.whereType().map((e) => JsonMap.from(e)).toList() ?? [];
 
       rows.add(
         Container(
@@ -3504,6 +3508,11 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
       return;
     }
     JsonMap selectedService = options.first;
+    final barberItems = _barbers.isEmpty
+        ? [
+            {'name': selectedBarber.isEmpty ? 'Jhonny' : selectedBarber}
+          ]
+        : _barbers;
 
     await showDialog(
       context: context,
@@ -3529,7 +3538,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                     controller: timeCtrl,
                     decoration: const InputDecoration(labelText: 'Hora')),
                 DropdownButtonFormField<String>(
-                  initialValue: selectedService['name'].toString(),
+                  value: selectedService['name'].toString(),
                   isExpanded: true,
                   items: options
                       .map((opt) => DropdownMenuItem(
@@ -3546,14 +3555,14 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   },
                 ),
                 DropdownButtonFormField<String>(
-                  initialValue: _barbers.any((br) =>
+                  value: barberItems.any((br) =>
                           _sameBarberName(br['name']?.toString(), selectedBarber))
-                      ? _barbers
+                      ? barberItems
                           .firstWhere((br) => _sameBarberName(
                               br['name']?.toString(), selectedBarber))['name']
                           .toString()
-                      : _barbers.first['name'].toString(),
-                  items: _barbers
+                      : barberItems.first['name'].toString(),
+                  items: barberItems
                       .map((br) => DropdownMenuItem(
                             value: br['name'].toString(),
                             child: Text(br['name'].toString()),
@@ -3586,6 +3595,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                       barberName: selectedBarber,
                       ignoreBookingKey: (b['firebaseKey'] ?? '').toString(),
                     )) {
+                  if (!mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                         backgroundColor: Colors.redAccent,
@@ -3593,21 +3603,30 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   );
                   return;
                 }
-                await _patchBookingKeys(_allKeysForBooking(b), {
-                  'clientName': nameCtrl.text.trim(),
-                  'clientPhone': _normalizePhone(phoneCtrl.text),
-                  'dateLabel': normDate,
-                  'date': normDate,
-                  'time': normTime,
-                  'barberName': selectedBarber,
-                  'serviceName': selectedService['name'],
-                  'price': selectedService['price'],
-                  'total': selectedService['price'],
-                  'duration': durM,
-                  'items': [selectedService],
-                });
-                await _fetchBookings(silent: true);
-                if (ctx.mounted) Navigator.pop(ctx);
+                try {
+                  await _patchBookingKeys(_allKeysForBooking(b), {
+                    'clientName': nameCtrl.text.trim(),
+                    'clientPhone': _normalizePhone(phoneCtrl.text),
+                    'dateLabel': normDate,
+                    'date': normDate,
+                    'time': normTime,
+                    'barberName': selectedBarber,
+                    'serviceName': selectedService['name'],
+                    'price': selectedService['price'],
+                    'total': selectedService['price'],
+                    'duration': durM,
+                    'items': [selectedService],
+                  });
+                  await _fetchBookings(silent: true);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (_) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        backgroundColor: Colors.redAccent,
+                        content: Text('Falha ao salvar alterações!')),
+                  );
+                }
               },
               child: const Text('Salvar'),
             ),
@@ -3632,7 +3651,8 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     final dateCtrl = TextEditingController(
         text: presetDateStr ?? _formatDateBR(_gridSelectedDate));
     final timeCtrl = TextEditingController(text: presetTimeStr ?? '09:00');
-    String selectedBarber = presetBarberName ?? _barbers.first['name'].toString();
+    String selectedBarber = presetBarberName ??
+        (_barbers.isNotEmpty ? _barbers.first['name'].toString() : 'Jhonny');
     bool markDone = false;
     final options = _allowedCatalogOptions();
     if (options.isEmpty) {
@@ -3671,7 +3691,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                     controller: timeCtrl,
                     decoration: const InputDecoration(labelText: 'Hora')),
                 DropdownButtonFormField<String>(
-                  initialValue: selectedService['name'].toString(),
+                  value: selectedService['name'].toString(),
                   isExpanded: true,
                   items: options
                       .map((opt) => DropdownMenuItem(
@@ -3688,14 +3708,20 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   },
                 ),
                 DropdownButtonFormField<String>(
-                  initialValue: _barbers.any((br) =>
-                          _sameBarberName(br['name']?.toString(), selectedBarber))
-                      ? _barbers
-                          .firstWhere((br) => _sameBarberName(
-                              br['name']?.toString(), selectedBarber))['name']
-                          .toString()
-                      : _barbers.first['name'].toString(),
-                  items: _barbers
+                  value: _barbers.isEmpty
+                      ? selectedBarber
+                      : (_barbers.any((br) => _sameBarberName(
+                              br['name']?.toString(), selectedBarber))
+                          ? _barbers
+                              .firstWhere((br) => _sameBarberName(
+                                  br['name']?.toString(), selectedBarber))['name']
+                              .toString()
+                          : _barbers.first['name'].toString()),
+                  items: (_barbers.isEmpty
+                          ? [
+                              {'name': selectedBarber}
+                            ]
+                          : _barbers)
                       .map((br) => DropdownMenuItem(
                             value: br['name'].toString(),
                             child: Text(br['name'].toString()),
@@ -3739,6 +3765,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                       durationMin: durM,
                       barberName: selectedBarber,
                     )) {
+                  if (!mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                         backgroundColor: Colors.redAccent,
@@ -3747,8 +3774,9 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   return;
                 }
 
+                final suffix = DateTime.now().millisecondsSinceEpoch % 10000;
                 final id =
-                    'bk_${normDate.replaceAll('/', '')}_${normTime.replaceAll(':', '')}_${_canonicalBarberKeyShared(selectedBarber)}';
+                    'bk_${normDate.replaceAll('/', '')}_${normTime.replaceAll(':', '')}_${_canonicalBarberKeyShared(selectedBarber)}_$suffix';
                 final payload = {
                   'firebaseKey': id,
                   'bookingId': id,
@@ -3767,10 +3795,19 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   'status': markDone ? 'concluído' : 'confirmado',
                   'items': [selectedService],
                 };
-                await _rtdbPut('/bookings/$id.json', payload);
-                await _publishAllConfigToSite();
-                await _fetchBookings(silent: true);
-                if (ctx.mounted) Navigator.pop(ctx);
+                try {
+                  await _rtdbPut('/bookings/$id.json', payload);
+                  await _publishAllConfigToSite();
+                  await _fetchBookings(silent: true);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (_) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        backgroundColor: Colors.redAccent,
+                        content: Text('Erro ao salvar agendamento!')),
+                  );
+                }
               },
               child: const Text('Confirmar'),
             ),
@@ -3888,10 +3925,20 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                 'sessionsPerMonth': isPlan ? 4 : 1,
                 'active': true,
               };
-              await _rtdbPut('/$node/$id.json', payload);
-              await _fetchCatalog();
-              await _publishAllConfigToSite(showFeedback: true);
-              if (ctx.mounted) Navigator.pop(ctx);
+              try {
+                await _rtdbPut('/$node/$id.json', payload);
+                await _fetchCatalog();
+                await _publishAllConfigToSite(showFeedback: true);
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (_) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    backgroundColor: Colors.redAccent,
+                    content: Text('Falha ao salvar item do catálogo.'),
+                  ),
+                );
+              }
             },
             child: const Text('Salvar'),
           ),
@@ -3923,8 +3970,10 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                     children: [
                       Checkbox(
                         value: ativo,
-                        onChanged: (v) => setState(
-                            () => _expediente[dayKey]!['ativo'] = v ?? false),
+                        onChanged: (v) => setState(() {
+                          _expediente.putIfAbsent(dayKey, () => {});
+                          _expediente[dayKey]!['ativo'] = v ?? false;
+                        }),
                       ),
                       Text((info['name'] ?? '').toString(),
                           style: const TextStyle(
@@ -4014,7 +4063,12 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
         text: (existing?['expiresAt'] ??
                 _formatDateBR(DateTime.now().add(const Duration(days: 30))))
             .toString());
-    JsonMap selectedPlan = _plans.first;
+    JsonMap selectedPlan = _plans.firstWhere(
+      (p) =>
+          _normalizeNameShared((p['name'] ?? '').toString()) ==
+          _normalizeNameShared((existing?['planName'] ?? '').toString()),
+      orElse: () => _plans.first,
+    );
 
     await showDialog(
       context: context,
@@ -4042,18 +4096,28 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
               final id = (existing?['id'] ??
                       'mem_${normPhone.isNotEmpty ? normPhone : DateTime.now().millisecondsSinceEpoch}')
                   .toString();
-              await _rtdbPut('/plan_members/$id.json', {
-                'id': id,
-                'clientName': nameCtrl.text.trim(),
-                'phone': normPhone,
-                'planName': selectedPlan['name'],
-                'planPrice': selectedPlan['price'],
-                'expiresAt': _normalizeDateShared(expiryCtrl.text),
-                'active': true,
-              });
-              await _fetchClientsAndPlanMembers();
-              await _syncPlanRulesToSiteRemote();
-              if (ctx.mounted) Navigator.pop(ctx);
+              try {
+                await _rtdbPut('/plan_members/$id.json', {
+                  'id': id,
+                  'clientName': nameCtrl.text.trim(),
+                  'phone': normPhone,
+                  'planName': selectedPlan['name'],
+                  'planPrice': selectedPlan['price'],
+                  'expiresAt': _normalizeDateShared(expiryCtrl.text),
+                  'active': true,
+                });
+                await _fetchClientsAndPlanMembers();
+                await _syncPlanRulesToSiteRemote();
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (_) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    backgroundColor: Colors.redAccent,
+                    content: Text('Falha ao salvar assinante.'),
+                  ),
+                );
+              }
             },
             child: const Text('Salvar'),
           ),
@@ -4160,7 +4224,19 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
                   IconButton(
                     icon: const Icon(Icons.delete_outline,
                         color: Colors.redAccent),
-                    onPressed: () => _deleteBarber(br),
+                    onPressed: () async {
+                      try {
+                        await _deleteBarber(br);
+                      } catch (_) {
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            backgroundColor: Colors.redAccent,
+                            content: Text('Falha ao remover barbeiro.'),
+                          ),
+                        );
+                      }
+                    },
                   ),
                 ],
               ),
@@ -4207,13 +4283,23 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
             onPressed: () async {
               final cleanName = nameCtrl.text.trim();
               if (cleanName.isEmpty) return;
-              await _saveBarber(
-                existing: existing,
-                name: cleanName,
-                role: roleCtrl.text,
-                commission: _parseMoneyValueShared(commCtrl.text),
-              );
-              if (ctx.mounted) Navigator.pop(ctx);
+              try {
+                await _saveBarber(
+                  existing: existing,
+                  name: cleanName,
+                  role: roleCtrl.text,
+                  commission: _parseMoneyValueShared(commCtrl.text),
+                );
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (_) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    backgroundColor: Colors.redAccent,
+                    content: Text('Falha ao salvar barbeiro.'),
+                  ),
+                );
+              }
             },
             child: const Text('Salvar'),
           ),
@@ -4240,7 +4326,7 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
           controller: _newPassController,
           obscureText: true,
           decoration:
-              const InputDecoration(labelText: 'Nova palavra-passe admin'),
+              const InputDecoration(labelText: 'Nova senha admin'),
         ),
         ElevatedButton(
           onPressed: () => _saveNewAdminPass(_newPassController.text),
@@ -4255,4 +4341,3 @@ class _GestaoHomePageState extends State<GestaoHomePage> {
     );
   }
 }
-        
